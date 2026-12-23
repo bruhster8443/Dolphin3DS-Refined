@@ -33,12 +33,13 @@ constexpr int BUTTON_X = 295;
 constexpr int BUTTON_Y = 220;
 constexpr int BUTTON_R = 16;
 
-// Settings
-constexpr int TAB_Y = 6;
-constexpr int TAB_H = 24;
-constexpr int TAB_W = 98;
-constexpr int TAB_PITCH = 102;
-constexpr int OPTION_Y = 40;
+// Settings: the list of categories, and the list of options in one of them.
+constexpr int CATEGORY_X = 18;
+constexpr int CATEGORY_Y = 9;
+constexpr int CATEGORY_W = 284;
+constexpr int CATEGORY_H = 36;
+constexpr int CATEGORY_PITCH = 46;
+constexpr int OPTION_Y = 32;
 constexpr int OPTION_H = 32;
 constexpr int OPTION_PITCH = 40;
 constexpr int VISIBLE_OPTIONS = 4;
@@ -47,38 +48,51 @@ constexpr int CLOCK_STEP = 5;
 // A finger that moves further than this is scrolling, not tapping.
 constexpr int DRAG_DISTANCE = 8;
 
+// A switch that turns its setting on and off, rather than choosing one value of several.
+constexpr int TOGGLE = -1;
+
 struct Option
 {
   const char* name;
   const char* description;
+  int setting = 0;
+  int value = 0;
   int console = -1;  // for a CPU clock: 0 = GameCube, 1 = Wii. Otherwise the option is a switch.
 };
-struct Tab
+struct Category
 {
   const char* name;
   int count;
-  Option options[6];
+  Option options[9];
 };
-// The switches come first, in the order of Settings::Get/Set...Choice.
-constexpr Tab TABS[MenuView::NUM_TABS] = {
+using M = MenuView;
+// The values are those of Settings::Get/Set...Choice.
+constexpr Category PAGES[M::NUM_PAGES] = {
     {"CPU",
-     6,
-     {{"JIT", "Fastest"},
-      {"JIT (compat.)", "Slower. Try if games crash"},
-      {"Cached interpreter", "Much slower"},
-      {"Interpreter", "Slowest"},
-      {"Virtual GC CPU clock", "", 0},
-      {"Virtual Wii CPU clock", "", 1}}},
-    {"Video",
-     3,
-     {{"3DS GPU", "Fastest"},
-      {"3DS GPU (compat.)", "If something looks wrong"},
-      {"Software", "Very slow, for testing"}}},
-    {"Dual core",
-     3,
-     {{"Always (fastest)", "Game may run ahead of video"},
-      {"Always, in step", "If a game hangs or flickers"},
-      {"Only if stable", "Uses Dolphin's game list"}}},
+     9,
+     {{"JIT", "Fastest", M::CPU_CORE, 0},
+      {"JIT (compat.)", "Slower. Try if games crash", M::CPU_CORE, 1},
+      {"Cached interpreter", "Much slower", M::CPU_CORE, 2},
+      {"Interpreter", "Slowest", M::CPU_CORE, 3},
+      {"Virtual GC CPU clock", "", 0, 0, 0},
+      {"Virtual Wii CPU clock", "", 0, 0, 1},
+      {"Dual core: fastest", "Game may run ahead of video", M::DUAL_CORE, 0},
+      {"Dual core: in step", "If a game hangs or flickers", M::DUAL_CORE, 1},
+      {"Dual core: if stable", "Uses Dolphin's game list", M::DUAL_CORE, 2}}},
+    {"Video and Audio",
+     4,
+     {{"3DS GPU", "Fastest", M::RENDERER, 0},
+      {"3DS GPU (compat.)", "If something looks wrong", M::RENDERER, 1},
+      {"Software video", "Very slow, for testing", M::RENDERER, 2},
+      {"Audio", "Game sound", M::AUDIO, TOGGLE}}},
+    {"Emulator",
+     5,
+     {{"Frameskip: off", "Draw every frame", M::FRAMESKIP, 0},
+      {"Frameskip: 1", "Draw 1 frame, skip 1", M::FRAMESKIP, 1},
+      {"Frameskip: 2", "Draw 1 frame, skip 2", M::FRAMESKIP, 2},
+      {"Frameskip: 3", "Draw 1 frame, skip 3", M::FRAMESKIP, 3},
+      {"Frameskip: auto", "Skips up to 3 when needed", M::FRAMESKIP, 4}}},
+    {"Controls", 0, {}},
 };
 
 // The font only has ASCII: each UTF-8 character outside it becomes one '?'.
@@ -130,20 +144,38 @@ void MenuView::SetNotice(std::string notice)
 void MenuView::ShowSettings(bool show)
 {
   m_in_settings = show;
-  ShowTab(m_tab);
+  m_category = 0;
+  ShowPage(PAGE_HOME);
 }
 
-void MenuView::ShowTab(int tab)
+void MenuView::ShowPage(int page)
 {
-  m_tab = tab;
+  m_page = page;
   m_row = 0;
   m_first_row = 0;
   m_dirty = true;
 }
 
+// From a category to the list of them, and from there to the games.
+void MenuView::Back()
+{
+  if (m_page == PAGE_HOME)
+    ShowSettings(false);
+  else
+    ShowPage(PAGE_HOME);
+}
+
 void MenuView::MoveRow(int delta)
 {
-  const int row = std::clamp(m_row + delta, 0, TABS[m_tab].count - 1);
+  if (m_page == PAGE_HOME)
+  {
+    const int category = std::clamp(m_category + delta, 0, NUM_PAGES - 1);
+    if (category != m_category)
+      m_dirty = true;
+    m_category = category;
+    return;
+  }
+  const int row = std::clamp(m_row + delta, 0, std::max(PAGES[m_page].count - 1, 0));
   if (row != m_row)
     m_dirty = true;
   m_row = row;
@@ -153,7 +185,9 @@ void MenuView::MoveRow(int delta)
 // Dragging scrolls the list on the screen, an entry at a time.
 void MenuView::Drag(int y)
 {
-  const int count = m_in_settings ? TABS[m_tab].count : static_cast<int>(m_games.size());
+  if (m_in_settings && m_page == PAGE_HOME)
+    return;
+  const int count = m_in_settings ? PAGES[m_page].count : static_cast<int>(m_games.size());
   const int visible = m_in_settings ? VISIBLE_OPTIONS : VISIBLE_GAMES;
   const int pitch = m_in_settings ? OPTION_PITCH : ROW_PITCH;
   int& first = m_in_settings ? m_first_row : m_first;
@@ -188,11 +222,20 @@ void MenuView::ScrollToCursor()
 
 MenuView::Action MenuView::Select(int row)
 {
+  const Option& option = PAGES[m_page].options[row];
   m_row = row;
   m_dirty = true;
-  if (m_choices[m_tab] == row)
+  if (option.console >= 0)
+  {
+    m_edited_clock = option.console;
+    return Action::TypeClock;
+  }
+  int& choice = m_choices[option.setting];
+  const int value = option.value == TOGGLE ? !choice : option.value;
+  if (choice == value)
     return Action::None;
-  m_choices[m_tab] = row;
+  choice = value;
+  m_edited_setting = option.setting;
   return Action::ChangeSetting;
 }
 
@@ -200,31 +243,34 @@ MenuView::Action MenuView::Tap(int x, int y)
 {
   if (InButton(x, y))
   {
-    ShowSettings(!m_in_settings);
+    if (m_in_settings)
+      Back();
+    else
+      ShowSettings(true);
+    return Action::None;
+  }
+
+  if (m_in_settings && m_page == PAGE_HOME)
+  {
+    if (x >= CATEGORY_X && x < CATEGORY_X + CATEGORY_W && y >= CATEGORY_Y &&
+        (y - CATEGORY_Y) % CATEGORY_PITCH < CATEGORY_H &&
+        (y - CATEGORY_Y) / CATEGORY_PITCH < NUM_PAGES)
+    {
+      m_category = (y - CATEGORY_Y) / CATEGORY_PITCH;
+      ShowPage(m_category);
+    }
     return Action::None;
   }
 
   if (m_in_settings)
   {
-    if (y >= TAB_Y && y < TAB_Y + TAB_H)
-    {
-      ShowTab(std::clamp((x - ROW_X) / TAB_PITCH, 0, NUM_TABS - 1));
-    }
-    else if (y >= OPTION_Y && (y - OPTION_Y) % OPTION_PITCH < OPTION_H)
-    {
-      const int slot = (y - OPTION_Y) / OPTION_PITCH;
-      const int row = m_first_row + slot;
-      if (slot >= VISIBLE_OPTIONS || row >= TABS[m_tab].count || x < ROW_X || x >= ROW_X + ROW_W)
-        return Action::None;
-      const int console = TABS[m_tab].options[row].console;
-      if (console < 0)
-        return Select(row);
-      m_row = row;
-      m_edited_clock = console;
-      m_dirty = true;
-      return Action::TypeClock;
-    }
-    return Action::None;
+    if (x < ROW_X || x >= ROW_X + ROW_W || y < OPTION_Y || (y - OPTION_Y) % OPTION_PITCH >= OPTION_H)
+      return Action::None;
+    const int slot = (y - OPTION_Y) / OPTION_PITCH;
+    const int row = m_first_row + slot;
+    if (slot >= VISIBLE_OPTIONS || row >= PAGES[m_page].count)
+      return Action::None;
+    return Select(row);
   }
 
   if (x < ROW_X || x >= ROW_X + ROW_W || y < ROW_Y || (y - ROW_Y) % ROW_PITCH >= ROW_H)
@@ -278,12 +324,12 @@ MenuView::Action MenuView::Update(const Input& input)
   }
 
   if (!m_notice.empty() && (input.up || input.down || input.left || input.right || input.accept ||
-                            input.back || input.prev_tab || input.next_tab))
+                            input.back))
   {
     SetNotice({});
   }
 
-  if (input.open_settings || (m_in_settings && input.back))
+  if (input.open_settings)
   {
     ShowSettings(!m_in_settings);
     return Action::None;
@@ -291,19 +337,30 @@ MenuView::Action MenuView::Update(const Input& input)
 
   if (m_in_settings)
   {
-    if (input.prev_tab || input.next_tab)
-      ShowTab((m_tab + (input.next_tab ? 1 : NUM_TABS - 1)) % NUM_TABS);
+    if (input.back)
+    {
+      Back();
+      return Action::None;
+    }
     MoveRow((input.down ? 1 : 0) - (input.up ? 1 : 0));
+    if (m_page == PAGE_HOME)
+    {
+      if (input.accept)
+        ShowPage(m_category);
+      return Action::None;
+    }
+    if (PAGES[m_page].count == 0)
+      return Action::None;
 
-    const int console = TABS[m_tab].options[m_row].console;
-    if (console < 0)
-      return input.accept ? Select(m_row) : Action::None;
-    m_edited_clock = console;
+    const int console = PAGES[m_page].options[m_row].console;
+    if (console >= 0)
+      m_edited_clock = console;
     if (input.accept)
-      return Action::TypeClock;
+      return Select(m_row);
+    if (console < 0 || !(input.left || input.right))
+      return Action::None;
     const int old_clock = m_clocks[console];
-    if (input.left || input.right)
-      SetClock(console, old_clock + (input.right ? CLOCK_STEP : -CLOCK_STEP));
+    SetClock(console, old_clock + (input.right ? CLOCK_STEP : -CLOCK_STEP));
     return m_clocks[console] != old_clock ? Action::ChangeClock : Action::None;
   }
 
@@ -392,48 +449,68 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
 
   if (m_in_settings)
   {
-    for (int i = 0; i < NUM_TABS; ++i)
+    bool on_clock = false;
+    if (m_page == PAGE_HOME)
     {
-      const int x = ROW_X + i * TAB_PITCH;
-      const std::string name = TABS[i].name;
-      Box(x, TAB_Y, TAB_W, TAB_H, i == m_tab ? WHITE : PANEL);
-      Text(x + (TAB_W - 8 * static_cast<int>(name.size())) / 2, TAB_Y + 8, name, 11);
+      for (int i = 0; i < NUM_PAGES; ++i)
+      {
+        const int y = CATEGORY_Y + i * CATEGORY_PITCH;
+        const std::string name = PAGES[i].name;
+        if (i == m_category)
+          Fill(CATEGORY_X - 4, y - 4, CATEGORY_W + 8, CATEGORY_H + 8, CURSOR);
+        Box(CATEGORY_X, y, CATEGORY_W, CATEGORY_H, PANEL);
+        Text(WIDTH / 2 - 4 * static_cast<int>(name.size()), y + 14, name, 35);
+      }
     }
-    const auto& tab = TABS[m_tab];
-    for (int slot = 0; slot < VISIBLE_OPTIONS && m_first_row + slot < tab.count; ++slot)
+    else
     {
-      const int i = m_first_row + slot;
-      const Option& option = tab.options[i];
-      const int y = OPTION_Y + slot * OPTION_PITCH;
-      if (i == m_row)
-        Fill(ROW_X - 4, y - 3, ROW_W + 8, OPTION_H + 6, CURSOR);
-      Box(ROW_X, y, ROW_W, OPTION_H, PANEL);
-      Text(ROW_X + 7, y + 6, option.name, 29);
-      std::string description = option.description;
-      if (option.console >= 0)
+      const Category& page = PAGES[m_page];
+      const std::string title = page.name;
+      Text(WIDTH / 2 - 4 * static_cast<int>(title.size()), 12, title, 35);
+      for (int slot = 0; slot < VISIBLE_OPTIONS && m_first_row + slot < page.count; ++slot)
       {
-        const int percent = m_clocks[option.console];
-        description = percent == 100 ? "Normal speed" : "Underclocked";
-        const std::string value = std::to_string(percent) + "%";
-        Box(248, y + 6, 56, 20, WHITE);
-        Text(276 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
+        const int i = m_first_row + slot;
+        const Option& option = page.options[i];
+        const int y = OPTION_Y + slot * OPTION_PITCH;
+        if (i == m_row)
+          Fill(ROW_X - 4, y - 3, ROW_W + 8, OPTION_H + 6, CURSOR);
+        Box(ROW_X, y, ROW_W, OPTION_H, PANEL);
+        Text(ROW_X + 7, y + 6, option.name, 29);
+        std::string description = option.description;
+        if (option.console >= 0)
+        {
+          const int percent = m_clocks[option.console];
+          description = percent == 100 ? "Normal speed" : "Underclocked";
+          const std::string value = std::to_string(percent) + "%";
+          Box(248, y + 6, 56, 20, WHITE);
+          Text(276 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
+        }
+        else
+        {
+          const int choice = m_choices[option.setting];
+          const bool on = option.value == TOGGLE ? choice != 0 : choice == option.value;
+          Box(260, y + 8, 40, 16, on ? SWITCH_ON : SWITCH_OFF);
+          Box(on ? 285 : 261, y + 9, 14, 14, WHITE);
+        }
+        Text(ROW_X + 7, y + 19, description, 29, 0x444444);
       }
-      else
-      {
-        const bool on = m_choices[m_tab] == i;
-        Box(260, y + 8, 40, 16, on ? SWITCH_ON : SWITCH_OFF);
-        Box(on ? 285 : 261, y + 9, 14, 14, WHITE);
-      }
-      Text(ROW_X + 7, y + 19, description, 29, 0x444444);
+      ScrollBar(OPTION_Y, VISIBLE_OPTIONS * OPTION_PITCH - (OPTION_PITCH - OPTION_H), m_first_row,
+                VISIBLE_OPTIONS, page.count);
+      on_clock = page.count > 0 && page.options[m_row].console >= 0;
     }
-    ScrollBar(OPTION_Y, VISIBLE_OPTIONS * OPTION_PITCH - (OPTION_PITCH - OPTION_H), m_first_row,
-              VISIBLE_OPTIONS, tab.count);
-    const bool on_clock = tab.options[m_row].console >= 0;
-    Text(12, 210, on_clock ? "A: Type value  B: Back" : "A: Switch on   B: Back", 32);
+
+    const char* controls = "A: Select    B: Back";
+    if (m_page == PAGE_HOME)
+      controls = "A: Open      B: Back";
+    else if (m_page == PAGE_CONTROLS)
+      controls = "B: Back";
+    else if (on_clock)
+      controls = "A: Type value  B: Back";
+    Text(12, 210, controls, 32);
     if (!m_notice.empty())
       Text(12, 224, m_notice, 33);
     else
-      Text(12, 224, on_clock ? "Left/Right: 5%  L/R: Tab" : "L/R: Change tab", 32);
+      Text(12, 224, on_clock ? "Left/Right: 5%" : "SELECT: Games", 32);
     Box(BUTTON_X - BUTTON_R, BUTTON_Y - BUTTON_R, 2 * BUTTON_R, 2 * BUTTON_R, PANEL);
     Text(BUTTON_X - 8, BUTTON_Y - 4, "<-", 2);
   }

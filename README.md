@@ -142,15 +142,15 @@ In the menu, you can use the touch screen or the buttons:
 | SELECT or the gear | Settings |
 | START | Exit |
 
-In the settings, tap a switch or press A to turn it on. L and R change between the tabs, B goes back.
-Drag or move down to see the rest of a tab.
+The settings have a button for each category. Tap a switch or press A to turn it on, drag or move
+down to see the rest, and press B to go back.
 
-| Tab | Choices |
+| Category | Settings |
 | --- | --- |
-| CPU | `JIT`, `JIT (compat.)`, cached interpreter or interpreter |
-| CPU | Virtual GC and Wii CPU clock, 10 to 100%: tap to type a value, or use D-Pad Left/Right |
-| Video | `3DS GPU`, `3DS GPU (compat.)` or software |
-| Dual core | `Always (fastest)`, `Always, in step` or `Only if stable` |
+| CPU | CPU core: `JIT`, `JIT (compat.)`, cached interpreter or interpreter. Virtual GC and Wii CPU clock, 10 to 100% (tap to type, or D-Pad Left/Right). Dual core: fastest, in step or only if stable |
+| Video and Audio | `3DS GPU`, `3DS GPU (compat.)` or software video. Audio on or off |
+| Emulator | Frameskip: off, 1, 2, 3 or auto |
+| Controls | Nothing yet |
 
 Dolphin3DS remembers what you choose.
 
@@ -163,7 +163,7 @@ come with a clock setting of their own keep it.
 | Problem | What to try |
 | --- | --- |
 | A game crashes or behaves strangely | In the settings, turn on `JIT (compat.)` under CPU. It's slower, but does without the JIT's riskier tricks. |
-| Something looks wrong | Turn on `3DS GPU (compat.)` under Video. If it's still wrong, `software` shows whether the 3DS GPU is to blame, very slowly. |
+| Something looks wrong | Turn on `3DS GPU (compat.)` under Video and Audio. If it's still wrong, `software` shows whether the 3DS GPU is to blame, very slowly. |
 | A game hangs, or its picture flickers | Turn on `Always, in step` under Dual core. |
 | There's no sound | `sdmc:/3ds/dspfirm.cdc` is missing. Run DSP1. |
 | A button press gets lost | Hold it a little longer. At low speed, a quick tap can fall between two of the game's looks at the controller. |

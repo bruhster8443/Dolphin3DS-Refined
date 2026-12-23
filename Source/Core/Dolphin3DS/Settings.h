@@ -64,6 +64,18 @@ void ApplyCPUClock(bool wii);
 // The clock that the booted game runs at, in percent.
 int ActiveCPUClock();
 
+// Sound on or off.
+bool GetAudio();
+void SetAudio(bool on);
+
+// Frames left out after each drawn one: 0 = none, 1 to 3 = always that many, FRAMESKIP_AUTO = up
+// to 3, only while drawing holds the game back.
+constexpr int FRAMESKIP_AUTO = 4;
+int GetFrameskip();
+void SetFrameskip(int choice);
+// Call before booting a game.
+void ApplyFrameskip();
+
 // The renderer: 0 = 3DS GPU, 1 = 3DS GPU with the vertices on the CPU (slower, in case something
 // looks wrong), 2 = software.
 int GetRendererChoice();

@@ -306,7 +306,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
 * **Dual core for every game** (`AlwaysDualCore = True` under `[Core]`): Dolphin turns dual core off
   for about 100 games it knows to be unstable with it, Sonic Adventure 2 Battle among them. On the
   3DS that would put all the work on one core, so they use both here. Your own `CPUThread` in
-  `Config/GameSettings` always counts. The **Dual core** tab in the settings changes it:
+  `Config/GameSettings` always counts. The CPU settings change it:
   * `Always (fastest)`: every game uses both cores, and runs ahead of the video (see above).
   * `Always, in step`: every game uses both cores, but waits at the end of each frame until it's drawn,
     like on a GameCube or Wii.
@@ -327,7 +327,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
 
 ## The 3DS GPU renderer
 
-On by default. The **Video** tab in the settings chooses the renderer (saved as `SWUseGPU` and
+On by default. The Video and Audio settings choose the renderer (saved as `SWUseGPU` and
 `SWGpuVertices` in `GFX.ini`); the panel shows which one runs:
 
 * **`GPU`:** the 3DS GPU (PICA200, through citro3d) does the per-vertex and the per-pixel work.

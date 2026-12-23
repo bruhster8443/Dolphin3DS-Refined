@@ -203,7 +203,12 @@ private:
 // The most frames to skip after each drawn frame (0: draw every frame). Set from any thread.
 inline std::atomic<int> s_max_skip{0};
 
+// Frames to skip after each drawn frame, whether or not drawing holds the game back (0: leave it
+// to s_max_skip). Set from any thread.
+inline std::atomic<int> s_fixed_skip{0};
+
 // GPU thread only.
+inline int s_fixed_skipped = 0;
 inline AutoSkip s_auto_skip;
 inline bool s_skipping = false;
 
@@ -223,6 +228,14 @@ inline void OnXFBCopy()
   const std::uint64_t waiting_since = s_cpu_waiting_since.load(std::memory_order_relaxed);
   if (waiting_since != 0 && waiting_since < now)
     waited += now - waiting_since;
+
+  const int fixed = s_fixed_skip.load(std::memory_order_relaxed);
+  if (fixed > 0)
+  {
+    s_skipping = s_fixed_skipped < fixed;
+    s_fixed_skipped = s_skipping ? s_fixed_skipped + 1 : 0;
+    return;
+  }
 
   s_skipping = !s_auto_skip.OnFrame(now, waited, s_cpu_spare_us.load(std::memory_order_relaxed),
                                     s_max_skip.load(std::memory_order_relaxed));
@@ -265,6 +278,7 @@ inline void MarkXFBFresh(std::uint32_t address)
 inline void Reset()
 {
   s_auto_skip = AutoSkip();
+  s_fixed_skipped = 0;
   s_skipping = false;
   s_stale_xfb = {};
 }

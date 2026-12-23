@@ -507,8 +507,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
 
   Dolphin3DS::Present::EnterEmulationMode();
   s_stop_requested = false;
-  // Draw at least every fourth frame.
-  FrameSkip::s_max_skip = 3;
+  Dolphin3DS::Settings::ApplyFrameskip();
 
   if (!BootManager::BootCore(system, std::move(boot), wsi))
   {
@@ -667,6 +666,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   Core::Shutdown(system);
   CpuProfile::Stop();
   FrameSkip::s_max_skip = 0;
+  FrameSkip::s_fixed_skip = 0;
   Dolphin3DS::Present::LeaveEmulationMode();
   Screen::LeaveGameLayout();
 }
@@ -719,8 +719,6 @@ Dolphin3DS::MenuView::Input ReadMenuInput()
   input.accept = down & KEY_A;
   input.back = down & KEY_B;
   input.rescan = down & KEY_X;
-  input.prev_tab = down & KEY_L;
-  input.next_tab = down & KEY_R;
   input.open_settings = down & KEY_SELECT;
   input.touching = hidKeysHeld() & KEY_TOUCH;
   if (input.touching)
@@ -856,9 +854,12 @@ int main()
       Dolphin3DS::GameList::Scan(Dolphin3DS::Settings::GamesDir());
   Dolphin3DS::MenuView menu;
   SetMenuGames(&menu, games);
-  menu.SetChoice(0, Dolphin3DS::Settings::GetCPUChoice());
-  menu.SetChoice(1, Dolphin3DS::Settings::GetRendererChoice());
-  menu.SetChoice(2, Dolphin3DS::Settings::GetDualCoreChoice());
+  using Menu = Dolphin3DS::MenuView;
+  menu.SetChoice(Menu::CPU_CORE, Dolphin3DS::Settings::GetCPUChoice());
+  menu.SetChoice(Menu::RENDERER, Dolphin3DS::Settings::GetRendererChoice());
+  menu.SetChoice(Menu::DUAL_CORE, Dolphin3DS::Settings::GetDualCoreChoice());
+  menu.SetChoice(Menu::AUDIO, Dolphin3DS::Settings::GetAudio());
+  menu.SetChoice(Menu::FRAMESKIP, Dolphin3DS::Settings::GetFrameskip());
   menu.SetClock(0, Dolphin3DS::Settings::GetCPUClock(false));
   menu.SetClock(1, Dolphin3DS::Settings::GetCPUClock(true));
   OpenMenu(&menu);
@@ -889,12 +890,27 @@ int main()
       SetMenuGames(&menu, games);
       break;
     case Dolphin3DS::MenuView::Action::ChangeSetting:
-      if (menu.Tab() == 0)
-        Dolphin3DS::Settings::SetCPUChoice(menu.Choice(0));
-      else if (menu.Tab() == 1)
-        Dolphin3DS::Settings::SetRendererChoice(menu.Choice(1));
-      else
-        Dolphin3DS::Settings::SetDualCoreChoice(menu.Choice(2));
+    {
+      const int choice = menu.Choice(menu.EditedSetting());
+      switch (menu.EditedSetting())
+      {
+      case Menu::CPU_CORE:
+        Dolphin3DS::Settings::SetCPUChoice(choice);
+        break;
+      case Menu::RENDERER:
+        Dolphin3DS::Settings::SetRendererChoice(choice);
+        break;
+      case Menu::DUAL_CORE:
+        Dolphin3DS::Settings::SetDualCoreChoice(choice);
+        break;
+      case Menu::AUDIO:
+        Dolphin3DS::Settings::SetAudio(choice != 0);
+        break;
+      case Menu::FRAMESKIP:
+        Dolphin3DS::Settings::SetFrameskip(choice);
+        break;
+      }
+    }
       break;
     case Dolphin3DS::MenuView::Action::ChangeClock:
       Dolphin3DS::Settings::SetCPUClock(menu.EditedClock() == 1, menu.Clock(menu.EditedClock()));

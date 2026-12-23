@@ -19,7 +19,25 @@ class MenuView
 public:
   static constexpr int WIDTH = 320;
   static constexpr int HEIGHT = 240;
-  static constexpr int NUM_TABS = 3;
+  // The categories of the settings, and the settings that are chosen with switches.
+  enum Page
+  {
+    PAGE_HOME = -1,  // the list of categories
+    PAGE_CPU,
+    PAGE_VIDEO_AUDIO,
+    PAGE_EMULATOR,
+    PAGE_CONTROLS,
+    NUM_PAGES,
+  };
+  enum Setting
+  {
+    CPU_CORE,
+    RENDERER,
+    DUAL_CORE,
+    AUDIO,      // 0 = off, 1 = on
+    FRAMESKIP,  // 0 = off, 1 to 3 frames, 4 = auto
+    NUM_SETTINGS,
+  };
 
   struct Game
   {
@@ -36,8 +54,6 @@ public:
     bool accept = false;     // A
     bool back = false;       // B
     bool rescan = false;     // X
-    bool prev_tab = false;   // L
-    bool next_tab = false;   // R
     bool open_settings = false;  // SELECT
     bool touching = false;
     int x = 0;
@@ -49,21 +65,21 @@ public:
     None,
     Play,           // the game at Cursor()
     Rescan,
-    ChangeSetting,  // Choice(Tab()) has a new value
+    ChangeSetting,  // Choice(EditedSetting()) has a new value
     ChangeClock,    // Clock(EditedClock()) has a new value
     TypeClock,      // ask for a new value of Clock(EditedClock())
   };
 
   void SetGames(std::vector<Game> games, std::string games_dir);
-  void SetChoice(int tab, int choice) { m_choices[tab] = choice; }
-  int Choice(int tab) const { return m_choices[tab]; }
+  void SetChoice(int setting, int choice) { m_choices[setting] = choice; }
+  int Choice(int setting) const { return m_choices[setting]; }
+  int EditedSetting() const { return m_edited_setting; }
   // console: 0 = GameCube, 1 = Wii
   void SetClock(int console, int percent);
   int Clock(int console) const { return m_clocks[console]; }
   int EditedClock() const { return m_edited_clock; }
   // A line in the settings, until the next input.
   void SetNotice(std::string notice);
-  int Tab() const { return m_tab; }
   int Cursor() const { return m_cursor; }
   // Call when the menu gets the screen back: it forgets a touch in progress, waits for the screen
   // to be let go, and draws everything again.
@@ -86,7 +102,8 @@ private:
   void ScrollToCursor();
   void Drag(int y);
   void ShowSettings(bool show);
-  void ShowTab(int tab);
+  void ShowPage(int page);
+  void Back();
   void MoveRow(int delta);
   Action Tap(int x, int y);
   Action Select(int row);
@@ -103,13 +120,15 @@ private:
   int m_first = 0;  // first game on the screen
 
   bool m_in_settings = false;
-  int m_tab = 0;
+  int m_page = PAGE_HOME;
+  int m_category = 0;  // the cursor in the list of categories
+  int m_edited_setting = 0;
   int m_row = 0;
   int m_first_row = 0;  // first setting on the screen
   std::array<int, 2> m_clocks{100, 100};
   int m_edited_clock = 0;
   std::string m_notice;
-  std::array<int, NUM_TABS> m_choices{};
+  std::array<int, NUM_SETTINGS> m_choices{};
 
   bool m_wait_for_release = false;
   bool m_was_touching = false;

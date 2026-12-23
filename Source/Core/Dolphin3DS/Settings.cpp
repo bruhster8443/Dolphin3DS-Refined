@@ -21,6 +21,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "VideoBackends/Software/CTRGPU.h"
+#include "VideoCommon/FrameSkip.h"
 
 namespace Dolphin3DS::Settings
 {
@@ -349,7 +350,38 @@ namespace
 {
 const Config::Info<int> GC_CPU_CLOCK{{Config::System::Main, "Dolphin3DS", "GCCPUClock"}, 100};
 const Config::Info<int> WII_CPU_CLOCK{{Config::System::Main, "Dolphin3DS", "WiiCPUClock"}, 100};
+const Config::Info<int> FRAMESKIP{{Config::System::Main, "Dolphin3DS", "Frameskip"},
+                                  FRAMESKIP_AUTO};
 }  // namespace
+
+bool GetAudio()
+{
+  return !Config::Get(Config::MAIN_AUDIO_MUTED);
+}
+
+void SetAudio(bool on)
+{
+  Config::SetBase(Config::MAIN_AUDIO_MUTED, !on);
+  Config::Save();
+}
+
+int GetFrameskip()
+{
+  return std::clamp(Config::Get(FRAMESKIP), 0, FRAMESKIP_AUTO);
+}
+
+void SetFrameskip(int choice)
+{
+  Config::SetBase(FRAMESKIP, choice);
+  Config::Save();
+}
+
+void ApplyFrameskip()
+{
+  const int choice = GetFrameskip();
+  FrameSkip::s_max_skip = choice == FRAMESKIP_AUTO ? 3 : 0;
+  FrameSkip::s_fixed_skip = choice == FRAMESKIP_AUTO ? 0 : choice;
+}
 
 int GetCPUClock(bool wii)
 {
