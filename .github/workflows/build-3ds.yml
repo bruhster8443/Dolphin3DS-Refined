@@ -1,0 +1,41 @@
+name: Build 3DS CIA
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y cmake make unzip curl
+          dkp-pacman -Sy --noconfirm --needed 3ds-dev 3ds-cmake 3ds-pkg-config 3ds-curl \
+            3ds-mbedtls 3ds-zlib 3ds-libzstd 3ds-liblzma 3ds-bzip2 3ds-lz4 3ds-libiconv
+
+      - name: Install makerom
+        run: |
+          curl -fsSL -o /tmp/makerom.zip \
+            https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
+          echo "287b809dec064e0ad597e3d272c49ecb7eed41693d5ee6fef9d8a8aa24c2497e  /tmp/makerom.zip" | sha256sum -c -
+          unzip -o /tmp/makerom.zip -d /usr/local/bin
+          chmod +x /usr/local/bin/makerom
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ./build-3ds.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dolphin3DS-cia
+          path: build-3ds/Dolphin3DS.cia
+          if-no-files-found: error
