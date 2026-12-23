@@ -29,6 +29,7 @@ PrintConsole s_panel;
 PrintConsole s_messages;
 bool s_game_layout = false;
 bool s_frozen = false;
+bool s_hidden = false;
 
 std::string s_last_log_line;
 unsigned s_log_repeats = 0;
@@ -40,6 +41,8 @@ PrintConsole* MessageConsole()
 
 void Write(PrintConsole* console, std::string_view text)
 {
+  if (s_hidden)
+    return;
   consoleSelect(console);
   std::fwrite(text.data(), 1, text.size(), stdout);
   gfxFlushBuffers();
@@ -134,6 +137,12 @@ void Print(const std::string& text)
   Write(MessageConsole(), text);
 }
 
+void SetHidden(bool hidden)
+{
+  std::lock_guard lk(s_lock);
+  s_hidden = hidden;
+}
+
 void EnterGameLayout()
 {
   std::lock_guard lk(s_lock);
@@ -189,6 +198,11 @@ void ShowFinalScreen(const std::string& text)
   if (s_frozen || !s_full)
     return;
   s_game_layout = false;
+  if (s_hidden)
+  {
+    consoleInit(GFX_BOTTOM, s_full);
+    s_hidden = false;
+  }
   consoleSelect(s_full);
   consoleClear();
   Write(s_full, text);

@@ -29,6 +29,10 @@ void InstallLogListener();
 // Text for the message area: the lower part of the screen in a game, the whole screen otherwise.
 void Print(const std::string& text);
 
+// While hidden, nothing is printed: the menu draws on the bottom screen itself. Before showing the
+// screen again, set the console up with consoleInit().
+void SetHidden(bool hidden);
+
 void EnterGameLayout();
 void LeaveGameLayout();
 // row: 0 to PANEL_ROWS - 1, cut to one line. `color` is an ANSI color sequence or null. Only

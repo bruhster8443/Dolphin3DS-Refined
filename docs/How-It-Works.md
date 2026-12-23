@@ -256,8 +256,8 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
     pointers before it uses them, all registers are stored at calls and returns, and nothing runs in
     the interpreter first.
   * If the JIT can't start, for example because the code memory can't be made executable,
-    Dolphin3DS falls back to the cached interpreter and the panel says `CPU: cached`. Press **Y**
-    in the game list to switch cores.
+    Dolphin3DS falls back to the cached interpreter and the panel says `CPU: cached`. The settings in the
+    menu switch cores.
 * **Cached interpreter** (`CPUCore = 5`): decodes each block of PowerPC code once and replays it,
   about twice as fast as the plain interpreter, and it skips the game's idle loops (waiting for the
   next frame costs nothing). Its code cache is 8 MB on the 3DS, and its block map was cut from
@@ -275,7 +275,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
     copy that the game reads.
   * If the game has nothing to do but wait for the video core, it goes on as soon as that sends it an
     interrupt.
-  * **L** in the game list turns this off (`always, in step`).
+  * `Always, in step` in the settings turns this off.
 * **Auto frameskip:** after each frame, Dolphin3DS works out whether drawing holds the game back: whether
   the emulated CPU waits for the video core for more than 4% of the time, and for longer than it has
   to spare. As long as that's so, it skips up to 3 frames after each one that it draws.
@@ -306,11 +306,11 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
 * **Dual core for every game** (`AlwaysDualCore = True` under `[Core]`): Dolphin turns dual core off
   for about 100 games it knows to be unstable with it, Sonic Adventure 2 Battle among them. On the
   3DS that would put all the work on one core, so they use both here. Your own `CPUThread` in
-  `Config/GameSettings` always counts. **L** in the game list changes it:
-  * `always (fastest)`: every game uses both cores, and runs ahead of the video (see above).
-  * `always, in step`: every game uses both cores, but waits at the end of each frame until it's drawn,
+  `Config/GameSettings` always counts. The **Dual core** tab in the settings changes it:
+  * `Always (fastest)`: every game uses both cores, and runs ahead of the video (see above).
+  * `Always, in step`: every game uses both cores, but waits at the end of each frame until it's drawn,
     like on a GameCube or Wii.
-  * `if the game is stable`: like that, but only for the games that Dolphin knows to be stable with two
+  * `Only if stable`: like that, but only for the games that Dolphin knows to be stable with two
     cores. The others run on one.
 * **Fastest Dolphin settings** (applied once, marker `Config/Dolphin3DS.speed-v2`): dual core,
   no GPU sync, idle skipping, fast disc speed, DSP HLE, branch following, no MMU, FPRF, accurate
@@ -327,7 +327,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
 
 ## The 3DS GPU renderer
 
-On by default. `R` in the game list cycles through the renderers (saved as `SWUseGPU` and
+On by default. The **Video** tab in the settings chooses the renderer (saved as `SWUseGPU` and
 `SWGpuVertices` in `GFX.ini`); the panel shows which one runs:
 
 * **`GPU`:** the 3DS GPU (PICA200, through citro3d) does the per-vertex and the per-pixel work.

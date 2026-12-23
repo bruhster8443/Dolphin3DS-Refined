@@ -45,20 +45,20 @@ bool EnsureDirectories(std::string* error);
 // (interpreter CPU core, HLE audio, software renderer, NDSP audio, a 3DS GameCube pad profile).
 void ApplyFirstRunDefaults();
 
-// Switches the configured CPU core: JIT -> JIT that doesn't rely on how games use registers
-// (slower, in case a game misbehaves) -> cached interpreter -> interpreter -> JIT.
-void CycleCPUCore();
-const char* CPUCoreName();
+// The CPU core: 0 = JIT, 1 = JIT that doesn't rely on how games use registers (slower, in case a
+// game misbehaves), 2 = cached interpreter, 3 = interpreter.
+int GetCPUChoice();
+void SetCPUChoice(int choice);
 
-// Switches the renderer: 3DS GPU -> 3DS GPU with the vertices on the CPU (slower, in case something
-// looks wrong) -> software -> 3DS GPU.
-void CycleRenderer();
-const char* RendererName();
+// The renderer: 0 = 3DS GPU, 1 = 3DS GPU with the vertices on the CPU (slower, in case something
+// looks wrong), 2 = software.
+int GetRendererChoice();
+void SetRendererChoice(int choice);
 
-// Switches how the game and the video thread share the two cores: at the same time for all games,
-// and the game may start its next frame while the last one is still being drawn -> it waits for the
-// video thread at the end of each frame -> at the same time only for the games that Dolphin's own
+// How the game and the video thread share the two cores: 0 = at the same time for all games, and
+// the game may start its next frame while the last one is still being drawn, 1 = it waits for the
+// video thread at the end of each frame, 2 = at the same time only for the games that Dolphin's own
 // game settings allow it for.
-void CycleDualCore();
-const char* DualCoreName();
+int GetDualCoreChoice();
+void SetDualCoreChoice(int choice);
 }  // namespace Dolphin3DS::Settings

@@ -53,6 +53,7 @@
 #include "Dolphin3DS/Frontend.h"
 #include "Dolphin3DS/GameList.h"
 #include "Dolphin3DS/MemoryMode.h"
+#include "Dolphin3DS/MenuView.h"
 #include "Dolphin3DS/Present.h"
 #include "Dolphin3DS/Settings.h"
 #include "Dolphin3DS/Storage.h"
@@ -650,28 +651,71 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   Screen::LeaveGameLayout();
 }
 
-void DrawGameList(const std::vector<Dolphin3DS::GameList::Entry>& games, size_t cursor)
+// The menu draws into the bottom screen's framebuffer in place of the text console.
+void OpenMenu(Dolphin3DS::MenuView* menu)
 {
-  consoleSelect(&s_bottom_console);
-  consoleClear();
-  std::printf("\x1b[36mGames in %s\x1b[0m\n\n", Dolphin3DS::Settings::GamesDir().c_str());
-  if (games.empty())
+  Dolphin3DS::BottomScreen::SetHidden(true);
+  gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+  gfxSetDoubleBuffering(GFX_BOTTOM, false);
+  menu->ResetTouch();
+}
+
+void CloseMenu()
+{
+  consoleInit(GFX_BOTTOM, &s_bottom_console);
+  Dolphin3DS::BottomScreen::SetHidden(false);
+}
+
+void DrawMenu(Dolphin3DS::MenuView* menu)
+{
+  constexpr int WIDTH = Dolphin3DS::MenuView::WIDTH;
+  constexpr int HEIGHT = Dolphin3DS::MenuView::HEIGHT;
+  const auto& pixels = menu->Draw(consoleGetDefault()->font.gfx);
+  u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
+  // The framebuffer is stored a column at a time, bottom row first, blue first.
+  for (int x = 0; x < WIDTH; ++x)
   {
-    std::printf(
-        "No games found.\nCopy GameCube or Wii .iso/.rvz/.wbfs\nfiles to the folder above.\n");
+    u8* out = fb + size_t(x) * HEIGHT * 3;
+    for (int y = HEIGHT - 1; y >= 0; --y)
+    {
+      const u32 color = pixels[y * WIDTH + x];
+      *out++ = u8(color);
+      *out++ = u8(color >> 8);
+      *out++ = u8(color >> 16);
+    }
   }
-  constexpr size_t VISIBLE = 21;
-  const size_t first = cursor >= VISIBLE ? cursor - VISIBLE + 1 : 0;
-  for (size_t i = first; i < games.size() && i < first + VISIBLE; ++i)
+}
+
+Dolphin3DS::MenuView::Input ReadMenuInput()
+{
+  Dolphin3DS::MenuView::Input input;
+  const u32 down = hidKeysDown();
+  const u32 repeat = hidKeysDownRepeat();
+  input.up = repeat & KEY_UP;
+  input.down = repeat & KEY_DOWN;
+  input.accept = down & KEY_A;
+  input.back = down & KEY_B;
+  input.rescan = down & KEY_X;
+  input.prev_tab = down & KEY_L;
+  input.next_tab = down & KEY_R;
+  input.open_settings = down & KEY_SELECT;
+  input.touching = hidKeysHeld() & KEY_TOUCH;
+  if (input.touching)
   {
-    const auto& game = games[i];
-    std::printf("%s%-3s %.33s\x1b[0m\n", i == cursor ? "\x1b[47;30m" : "", game.platform.c_str(),
-                game.title.c_str());
+    touchPosition touch;
+    hidTouchRead(&touch);
+    input.x = touch.px;
+    input.y = touch.py;
   }
-  std::printf("\x1b[27;0HY: CPU %s   R: video %s", Dolphin3DS::Settings::CPUCoreName(),
-              Dolphin3DS::Settings::RendererName());
-  std::printf("\x1b[28;0HL: dual core %s", Dolphin3DS::Settings::DualCoreName());
-  std::printf("\x1b[29;0HA: boot  X: rescan  START: exit");
+  return input;
+}
+
+void SetMenuGames(Dolphin3DS::MenuView* menu, const std::vector<Dolphin3DS::GameList::Entry>& games)
+{
+  std::vector<Dolphin3DS::MenuView::Game> list;
+  for (const auto& game : games)
+    list.push_back({game.title, game.platform});
+  menu->SetGames(std::move(list), Dolphin3DS::Settings::GamesDir());
 }
 
 void ShowTopScreenInfo(const Dolphin3DS::MemoryMode::MemoryInfo& memory)
@@ -686,9 +730,9 @@ void ShowTopScreenInfo(const Dolphin3DS::MemoryMode::MemoryInfo& memory)
               " - GameCube and Wii games start and run, but\n"
               "   well below full speed.\n"
               " - The bottom screen shows the speed.\n\n"
-              "If a game hangs or looks wrong, try the other\n"
-              "settings below its name: dual core first, then\n"
-              "the CPU and the video renderer.\n");
+              "If a game hangs or looks wrong, tap the gear\n"
+              "and change: dual core first, then the CPU and\n"
+              "the video renderer.\n");
 }
 }  // namespace
 
@@ -761,8 +805,12 @@ int main()
 
   std::vector<Dolphin3DS::GameList::Entry> games =
       Dolphin3DS::GameList::Scan(Dolphin3DS::Settings::GamesDir());
-  size_t cursor = 0;
-  DrawGameList(games, cursor);
+  Dolphin3DS::MenuView menu;
+  SetMenuGames(&menu, games);
+  menu.SetChoice(0, Dolphin3DS::Settings::GetCPUChoice());
+  menu.SetChoice(1, Dolphin3DS::Settings::GetRendererChoice());
+  menu.SetChoice(2, Dolphin3DS::Settings::GetDualCoreChoice());
+  OpenMenu(&menu);
 
   while (aptMainLoop())
   {
@@ -772,51 +820,36 @@ int main()
       continue;
     }
     hidScanInput();
-    const u32 down = hidKeysDown();
-    if (down & KEY_START)
+    if (hidKeysDown() & KEY_START)
       break;
 
-    bool redraw = false;
-    if ((down & KEY_DOWN) && cursor + 1 < games.size())
+    switch (menu.Update(ReadMenuInput()))
     {
-      ++cursor;
-      redraw = true;
-    }
-    if ((down & KEY_UP) && cursor > 0)
-    {
-      --cursor;
-      redraw = true;
-    }
-    if (down & KEY_Y)
-    {
-      Dolphin3DS::Settings::CycleCPUCore();
-      redraw = true;
-    }
-    if (down & KEY_R)
-    {
-      Dolphin3DS::Settings::CycleRenderer();
-      redraw = true;
-    }
-    if (down & KEY_L)
-    {
-      Dolphin3DS::Settings::CycleDualCore();
-      redraw = true;
-    }
-    if (down & KEY_X)
-    {
-      games = Dolphin3DS::GameList::Scan(Dolphin3DS::Settings::GamesDir());
-      cursor = 0;
-      redraw = true;
-    }
-    if ((down & KEY_A) && cursor < games.size())
-    {
-      RunGame(games[cursor], wsi);
+    case Dolphin3DS::MenuView::Action::Play:
+      CloseMenu();
+      RunGame(games[menu.Cursor()], wsi);
       consoleInit(GFX_TOP, &s_top_console);
       ShowTopScreenInfo(memory);
-      redraw = true;
+      OpenMenu(&menu);
+      DrawMenu(&menu);
+      break;
+    case Dolphin3DS::MenuView::Action::Rescan:
+      games = Dolphin3DS::GameList::Scan(Dolphin3DS::Settings::GamesDir());
+      SetMenuGames(&menu, games);
+      break;
+    case Dolphin3DS::MenuView::Action::ChangeSetting:
+      if (menu.Tab() == 0)
+        Dolphin3DS::Settings::SetCPUChoice(menu.Choice(0));
+      else if (menu.Tab() == 1)
+        Dolphin3DS::Settings::SetRendererChoice(menu.Choice(1));
+      else
+        Dolphin3DS::Settings::SetDualCoreChoice(menu.Choice(2));
+      break;
+    case Dolphin3DS::MenuView::Action::None:
+      break;
     }
-    if (redraw)
-      DrawGameList(games, cursor);
+    if (menu.NeedsRedraw())
+      DrawMenu(&menu);
 
     gfxFlushBuffers();
     gfxSwapBuffers();

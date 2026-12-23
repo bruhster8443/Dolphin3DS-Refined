@@ -131,26 +131,34 @@ sdmc:/3ds/Dolphin/
 
 You can change them in `Config/GCPadNew.ini` and `Config/WiimoteNew.ini`.
 
-In the game list:
+In the menu, you can use the touch screen or the buttons:
 
-| Button | What it does |
+| Input | What it does |
 | --- | --- |
 | Up / Down, A | Choose a game and start it |
+| Tap a game, then tap it again | Choose it and start it |
+| Drag the list | Scroll |
 | X | Look for new games |
-| Y | CPU: `JIT`, `JIT (compat.)`, cached interpreter or interpreter |
-| R | Video: `3DS GPU`, `3DS GPU (compat.)` or software |
-| L | Two cores: `always (fastest)`, `always, in step` or `if the game is stable` |
+| SELECT or the gear | Settings |
 | START | Exit |
 
-Dolphin3DS remembers what you choose with Y, R and L.
+In the settings, tap a switch or press A to turn it on. L and R change between the tabs, B goes back.
+
+| Tab | Choices |
+| --- | --- |
+| CPU | `JIT`, `JIT (compat.)`, cached interpreter or interpreter |
+| Video | `3DS GPU`, `3DS GPU (compat.)` or software |
+| Dual core | `Always (fastest)`, `Always, in step` or `Only if stable` |
+
+Dolphin3DS remembers what you choose.
 
 ## Troubleshooting
 
 | Problem | What to try |
 | --- | --- |
-| A game crashes or behaves strangely | Press **Y** in the game list until it says `JIT (compat.)`. It's slower, but does without the JIT's riskier tricks. |
-| Something looks wrong | Press **R** until it says `3DS GPU (compat.)`. If it's still wrong, `software` shows whether the 3DS GPU is to blame, very slowly. |
-| A game hangs, or its picture flickers | Press **L** until it says `always, in step`. |
+| A game crashes or behaves strangely | In the settings, turn on `JIT (compat.)` under CPU. It's slower, but does without the JIT's riskier tricks. |
+| Something looks wrong | Turn on `3DS GPU (compat.)` under Video. If it's still wrong, `software` shows whether the 3DS GPU is to blame, very slowly. |
+| A game hangs, or its picture flickers | Turn on `Always, in step` under Dual core. |
 | There's no sound | `sdmc:/3ds/dspfirm.cdc` is missing. Run DSP1. |
 | A button press gets lost | Hold it a little longer. At low speed, a quick tap can fall between two of the game's looks at the controller. |
 | It says that there isn't enough memory | It only runs on a **New** 3DS, New 3DS XL or New 2DS XL. |

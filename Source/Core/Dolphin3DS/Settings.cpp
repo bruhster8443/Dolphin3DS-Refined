@@ -311,7 +311,7 @@ void ApplyFirstRunDefaults()
     NOTICE_LOG_FMT(COMMON, "Dolphin3DS: applied speed settings v2");
   }
 
-  // The JIT (JitArm11), added later: switch existing configs to it once. Y in the game list
+  // The JIT (JitArm11), added later: switch existing configs to it once. The settings menu
   // switches between the JIT, the cached interpreter and the interpreter.
   const std::string jit_marker = File::GetUserPath(D_CONFIG_IDX) + "Dolphin3DS.jit-v1";
   if (!File::Exists(jit_marker))
@@ -342,74 +342,57 @@ void ApplyFirstRunDefaults()
   }
 }
 
-void CycleRenderer()
+int GetRendererChoice()
 {
-  const bool gpu = Config::Get(Config::GFX_SW_USE_GPU);
-  const bool gpu_vertices = Config::Get(Config::GFX_SW_GPU_VERTICES);
-  Config::SetBase(Config::GFX_SW_USE_GPU, !gpu || gpu_vertices);
-  Config::SetBase(Config::GFX_SW_GPU_VERTICES, !gpu);
+  if (!Config::Get(Config::GFX_SW_USE_GPU))
+    return 2;
+  return Config::Get(Config::GFX_SW_GPU_VERTICES) ? 0 : 1;
+}
+
+void SetRendererChoice(int choice)
+{
+  Config::SetBase(Config::GFX_SW_USE_GPU, choice != 2);
+  Config::SetBase(Config::GFX_SW_GPU_VERTICES, choice == 0);
   Config::Save();
   SW::CTRGPU::AllowGpuVertexTest();
 }
 
-const char* RendererName()
-{
-  if (!Config::Get(Config::GFX_SW_USE_GPU))
-    return "software";
-  return Config::Get(Config::GFX_SW_GPU_VERTICES) ? "3DS GPU" : "3DS GPU (compat.)";
-}
-
-void CycleDualCore()
-{
-  const bool always = Config::Get(Config::MAIN_ALWAYS_DUAL_CORE);
-  const bool ahead = Config::Get(Config::MAIN_GAME_AHEAD_OF_VIDEO);
-  Config::SetBase(Config::MAIN_ALWAYS_DUAL_CORE, !always || ahead);
-  Config::SetBase(Config::MAIN_GAME_AHEAD_OF_VIDEO, !always);
-  Config::Save();
-}
-
-const char* DualCoreName()
+int GetDualCoreChoice()
 {
   if (!Config::Get(Config::MAIN_ALWAYS_DUAL_CORE))
-    return "if the game is stable";
-  return Config::Get(Config::MAIN_GAME_AHEAD_OF_VIDEO) ? "always (fastest)" : "always, in step";
+    return 2;
+  return Config::Get(Config::MAIN_GAME_AHEAD_OF_VIDEO) ? 0 : 1;
 }
 
-void CycleCPUCore()
+void SetDualCoreChoice(int choice)
 {
-  PowerPC::CPUCore next = PowerPC::CPUCore::JITARM11;
-  bool compatible = false;
-  switch (Config::Get(Config::MAIN_CPU_CORE))
-  {
-  case PowerPC::CPUCore::JITARM11:
-    if (Config::Get(Config::MAIN_JIT_COMPATIBLE))
-      next = PowerPC::CPUCore::CachedInterpreter;
-    else
-      compatible = true;
-    break;
-  case PowerPC::CPUCore::CachedInterpreter:
-    next = PowerPC::CPUCore::Interpreter;
-    break;
-  default:
-    break;
-  }
-  Config::SetBase(Config::MAIN_CPU_CORE, next);
-  Config::SetBase(Config::MAIN_JIT_COMPATIBLE, compatible);
+  Config::SetBase(Config::MAIN_ALWAYS_DUAL_CORE, choice != 2);
+  Config::SetBase(Config::MAIN_GAME_AHEAD_OF_VIDEO, choice == 0);
   Config::Save();
 }
 
-const char* CPUCoreName()
+int GetCPUChoice()
 {
   switch (Config::Get(Config::MAIN_CPU_CORE))
   {
   case PowerPC::CPUCore::JITARM11:
-    return Config::Get(Config::MAIN_JIT_COMPATIBLE) ? "JIT (compat.)" : "JIT";
+    return Config::Get(Config::MAIN_JIT_COMPATIBLE) ? 1 : 0;
   case PowerPC::CPUCore::CachedInterpreter:
-    return "cached interpreter";
-  case PowerPC::CPUCore::Interpreter:
-    return "interpreter";
+    return 2;
   default:
-    return "other";
+    return 3;
   }
+}
+
+void SetCPUChoice(int choice)
+{
+  PowerPC::CPUCore core = PowerPC::CPUCore::JITARM11;
+  if (choice == 2)
+    core = PowerPC::CPUCore::CachedInterpreter;
+  else if (choice == 3)
+    core = PowerPC::CPUCore::Interpreter;
+  Config::SetBase(Config::MAIN_CPU_CORE, core);
+  Config::SetBase(Config::MAIN_JIT_COMPATIBLE, choice == 1);
+  Config::Save();
 }
 }  // namespace Dolphin3DS::Settings

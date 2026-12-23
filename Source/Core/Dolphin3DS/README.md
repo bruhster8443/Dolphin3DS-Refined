@@ -7,8 +7,9 @@ Everything that makes an app for the 3DS out of Dolphin's libraries: what Dolphi
 | File | What it does |
 | --- | --- |
 | `Main3DS.cpp` | Starts everything, shows the game list, and runs a game |
+| `MenuView.cpp` | The bottom screen menu: game list and settings, drawing and input |
 | `GameList.cpp` | Finds the games and reads their names |
-| `Settings.cpp` | The folders on the SD card, the default settings and controls, and the choices in the game list |
+| `Settings.cpp` | The folders on the SD card, the default settings and controls, and the choices in the settings menu |
 | `Storage.cpp` | Mounts the RomFS with Dolphin's `Sys` folder, and tidies up what older versions left behind |
 | `BottomScreen.cpp` | The panel and the messages on the bottom screen |
 | `Present.cpp` | Shows the software renderer's picture on the top screen |
