@@ -839,6 +839,16 @@ void ReadbackEfb(const MathUtil::Rectangle<int>& rc, bool depth)
   }
 }
 
+namespace
+{
+std::atomic<bool> s_stretched{false};
+}  // namespace
+
+void SetStretched(bool stretched)
+{
+  s_stretched = stretched;
+}
+
 void PresentEfb(const MathUtil::Rectangle<int>& rc)
 {
   ReserveQuads(2);
@@ -849,7 +859,7 @@ void PresentEfb(const MathUtil::Rectangle<int>& rc)
   for (int unit = 0; unit < NUM_UNITS; ++unit)
     SetTexture(unit, s_white);
 
-  // Black over the whole screen, then the 4:3 picture in the middle.
+  // Black over the whole screen, then the picture: 4:3 in the middle, or all of it.
   SetCombiners(MakeSimpleCombiners(GPU_CONSTANT, 0xFF000000u));
   DrawQuad(0, 0, 400, 240, 0.5f, 0, 0, 0, 0);
 
@@ -859,7 +869,8 @@ void PresentEfb(const MathUtil::Rectangle<int>& rc)
   const float r = std::clamp(rc.right, 0, int(EFB_WIDTH)) * EFB_TO_TARGET;
   const float t = std::clamp(rc.top, 0, int(EFB_HEIGHT)) * EFB_TO_TARGET;
   const float b = std::clamp(rc.bottom, 0, int(EFB_HEIGHT)) * EFB_TO_TARGET;
-  DrawQuad(40, 0, 360, 240, 0.5f, l / TARGET_SIZE, 1.0f - t / TARGET_SIZE, r / TARGET_SIZE,
+  const int side = s_stretched.load(std::memory_order_relaxed) ? 0 : 40;
+  DrawQuad(side, 0, 400 - side, 240, 0.5f, l / TARGET_SIZE, 1.0f - t / TARGET_SIZE, r / TARGET_SIZE,
            1.0f - b / TARGET_SIZE);
 
   EndFrame();

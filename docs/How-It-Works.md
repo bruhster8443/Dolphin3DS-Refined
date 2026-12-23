@@ -77,8 +77,8 @@ for START.
 * **Input:** a `CTR` ControllerInterface backend for the buttons, Circle Pad, C-Stick and touch
   screen.
 * **Video:** the 3DS GPU renderer (below) draws into a half-resolution EFB in VRAM and shows it on
-  the top screen at 320×240. With the software renderer, frames go through a callback and the
-  frontend scales the XFB to 320×240.
+  the top screen at 320×240, or 400×240 when stretched. With the software renderer, frames go
+  through a callback and the frontend scales the XFB to the same size.
 * **Threads:** `pthread_create` gets 256 KB stacks. The emulated CPU runs on core 0, and the video
   thread on core 2. All sound, disc reads and Dolphin's other helpers run on core 3. Officially that
   one is reserved for the system, but Luma3DS lets every app use it. Dolphin3DS tries that at the
@@ -97,8 +97,7 @@ for START.
 ## Memory
 
 The CIA's header asks for the New 3DS **178 MB** mode (memory type 7), so the console switches to it
-when Dolphin3DS starts. No app jump or Luma setting is needed. The top screen shows the mode and how
-much memory is free. If Dolphin3DS gets less than 124 MB (an Old 3DS, for example), it says so and
+when Dolphin3DS starts. No app jump or Luma setting is needed. If Dolphin3DS gets less than 124 MB (an Old 3DS, for example), it says so and
 lets you exit.
 
 In the 178 MB mode the system keeps only 46 MB for itself instead of 100 MB. Retail games never use
@@ -404,7 +403,7 @@ How it draws:
   Skipped frames don't repeat the copies of the last drawn one.
 * **EFB peeks** (`AccessEFB`) read the software EFB, which the GPU doesn't draw to, so effects that
   read pixels back with the CPU can be wrong.
-* **XFB copies:** the EFB goes straight to the top screen, scaled to 320×240.
+* **XFB copies:** the EFB goes straight to the top screen, scaled to 320×240 or 400×240.
 * **Memory:** the linear heap (GPU-visible memory) is 15.75 MB: command list, a 2 MB ring for vertices
   and indices, and the texture cache. That size puts the emulated RAM at an address that the JIT can
   work with best. Before the GPU starts, only the parts of it that are new are written from the CPU's

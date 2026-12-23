@@ -51,13 +51,39 @@ constexpr int DRAG_DISTANCE = 8;
 // A switch that turns its setting on and off, rather than choosing one value of several.
 constexpr int TOGGLE = -1;
 
+// The list of choices that a selector opens, in the middle of the screen.
+constexpr int POPUP_X = 60;
+constexpr int POPUP_W = 200;
+constexpr int POPUP_TITLE_H = 24;
+constexpr int CHOICE_H = 26;
+constexpr int CHOICE_PITCH = 30;
+
+int PopupHeight(int count)
+{
+  return POPUP_TITLE_H + count * CHOICE_PITCH + 2;
+}
+
+constexpr const char* FRAMESKIP_CHOICES[] = {"Off", "1 frame", "2 frames", "3 frames", "Auto"};
+constexpr const char* SCREEN_CHOICES[] = {"4:3", "Stretched"};
+
+enum class Kind
+{
+  Switch,
+  Clock,     // a CPU clock, typed in
+  Selector,  // one of a list of choices
+  Button,    // does something at once
+};
+
 struct Option
 {
   const char* name;
   const char* description;
   int setting = 0;
   int value = 0;
-  int console = -1;  // for a CPU clock: 0 = GameCube, 1 = Wii. Otherwise the option is a switch.
+  int console = -1;  // for a CPU clock: 0 = GameCube, 1 = Wii
+  Kind kind = Kind::Switch;
+  const char* const* choices = nullptr;  // for a selector
+  int num_choices = 0;
 };
 struct Category
 {
@@ -74,24 +100,24 @@ constexpr Category PAGES[M::NUM_PAGES] = {
       {"JIT (compat.)", "Slower. Try if games crash", M::CPU_CORE, 1},
       {"Cached interpreter", "Much slower", M::CPU_CORE, 2},
       {"Interpreter", "Slowest", M::CPU_CORE, 3},
-      {"Virtual GC CPU clock", "", 0, 0, 0},
-      {"Virtual Wii CPU clock", "", 0, 0, 1},
+      {"Virtual GC CPU clock", "", 0, 0, 0, Kind::Clock},
+      {"Virtual Wii CPU clock", "", 0, 0, 1, Kind::Clock},
       {"Dual core: fastest", "Game may run ahead of video", M::DUAL_CORE, 0},
       {"Dual core: in step", "If a game hangs or flickers", M::DUAL_CORE, 1},
       {"Dual core: if stable", "Uses Dolphin's game list", M::DUAL_CORE, 2}}},
     {"Video and Audio",
-     4,
+     5,
      {{"3DS GPU", "Fastest", M::RENDERER, 0},
       {"3DS GPU (compat.)", "If something looks wrong", M::RENDERER, 1},
       {"Software video", "Very slow, for testing", M::RENDERER, 2},
-      {"Audio", "Game sound", M::AUDIO, TOGGLE}}},
+      {"Audio", "Game sound", M::AUDIO, TOGGLE},
+      {"Screen size", "Shape of the picture", M::SCREEN_SIZE, 0, -1, Kind::Selector,
+       SCREEN_CHOICES, 2}}},
     {"Emulator",
-     5,
-     {{"Frameskip: off", "Draw every frame", M::FRAMESKIP, 0},
-      {"Frameskip: 1", "Draw 1 frame, skip 1", M::FRAMESKIP, 1},
-      {"Frameskip: 2", "Draw 1 frame, skip 2", M::FRAMESKIP, 2},
-      {"Frameskip: 3", "Draw 1 frame, skip 3", M::FRAMESKIP, 3},
-      {"Frameskip: auto", "Skips up to 3 when needed", M::FRAMESKIP, 4}}},
+     2,
+     {{"Frameskip", "Frames left undrawn", M::FRAMESKIP, 0, -1, Kind::Selector,
+       FRAMESKIP_CHOICES, 5},
+      {"Reset to defaults", "Restores every setting", 0, 0, -1, Kind::Button}}},
     {"Controls", 0, {}},
 };
 
@@ -151,6 +177,7 @@ void MenuView::ShowSettings(bool show)
 void MenuView::ShowPage(int page)
 {
   m_page = page;
+  m_popup = -1;
   m_row = 0;
   m_first_row = 0;
   m_dirty = true;
@@ -185,7 +212,7 @@ void MenuView::MoveRow(int delta)
 // Dragging scrolls the list on the screen, an entry at a time.
 void MenuView::Drag(int y)
 {
-  if (m_in_settings && m_page == PAGE_HOME)
+  if (m_popup >= 0 || (m_in_settings && m_page == PAGE_HOME))
     return;
   const int count = m_in_settings ? PAGES[m_page].count : static_cast<int>(m_games.size());
   const int visible = m_in_settings ? VISIBLE_OPTIONS : VISIBLE_GAMES;
@@ -225,22 +252,68 @@ MenuView::Action MenuView::Select(int row)
   const Option& option = PAGES[m_page].options[row];
   m_row = row;
   m_dirty = true;
-  if (option.console >= 0)
+  switch (option.kind)
   {
+  case Kind::Clock:
     m_edited_clock = option.console;
     return Action::TypeClock;
-  }
-  int& choice = m_choices[option.setting];
-  const int value = option.value == TOGGLE ? !choice : option.value;
-  if (choice == value)
+  case Kind::Selector:
+    m_popup = row;
+    m_popup_row = std::clamp(m_choices[option.setting], 0, option.num_choices - 1);
     return Action::None;
-  choice = value;
-  m_edited_setting = option.setting;
+  case Kind::Button:
+    return Action::ResetDefaults;
+  case Kind::Switch:
+    break;
+  }
+  const int value = option.value == TOGGLE ? !m_choices[option.setting] : option.value;
+  return SetSelected(option.setting, value);
+}
+
+MenuView::Action MenuView::SetSelected(int setting, int value)
+{
+  if (m_choices[setting] == value)
+    return Action::None;
+  m_choices[setting] = value;
+  m_edited_setting = setting;
   return Action::ChangeSetting;
+}
+
+MenuView::Action MenuView::Pick(int choice)
+{
+  const int setting = PAGES[m_page].options[m_popup].setting;
+  ClosePopup();
+  return SetSelected(setting, choice);
+}
+
+void MenuView::ClosePopup()
+{
+  m_popup = -1;
+  m_dirty = true;
+}
+
+// A tap on a choice takes it, one outside the list closes it.
+MenuView::Action MenuView::TapPopup(int x, int y)
+{
+  const int count = PAGES[m_page].options[m_popup].num_choices;
+  const int top = (HEIGHT - PopupHeight(count)) / 2;
+  if (InButton(x, y) || x < POPUP_X || x >= POPUP_X + POPUP_W || y < top ||
+      y >= top + PopupHeight(count))
+  {
+    ClosePopup();
+    return Action::None;
+  }
+  const int first = top + POPUP_TITLE_H;
+  if (y < first || (y - first) % CHOICE_PITCH >= CHOICE_H || (y - first) / CHOICE_PITCH >= count)
+    return Action::None;
+  return Pick((y - first) / CHOICE_PITCH);
 }
 
 MenuView::Action MenuView::Tap(int x, int y)
 {
+  if (m_popup >= 0)
+    return TapPopup(x, y);
+
   if (InButton(x, y))
   {
     if (m_in_settings)
@@ -333,6 +406,22 @@ MenuView::Action MenuView::Update(const Input& input)
   {
     ShowSettings(!m_in_settings);
     return Action::None;
+  }
+
+  if (m_popup >= 0)
+  {
+    if (input.back)
+    {
+      ClosePopup();
+      return Action::None;
+    }
+    const int count = PAGES[m_page].options[m_popup].num_choices;
+    const int row =
+        std::clamp(m_popup_row + (input.down ? 1 : 0) - (input.up ? 1 : 0), 0, count - 1);
+    if (row != m_popup_row)
+      m_dirty = true;
+    m_popup_row = row;
+    return input.accept ? Pick(m_popup_row) : Action::None;
   }
 
   if (m_in_settings)
@@ -442,6 +531,26 @@ void MenuView::ScrollBar(int top, int track, int first, int visible, int count)
   Fill(317, top + (track - height) * first / (count - visible), 2, height, BLACK);
 }
 
+void MenuView::DrawPopup()
+{
+  const Option& option = PAGES[m_page].options[m_popup];
+  const int height = PopupHeight(option.num_choices);
+  const int top = (HEIGHT - height) / 2;
+  Box(POPUP_X, top, POPUP_W, height, WHITE);
+  const std::string title = option.name;
+  Text(WIDTH / 2 - 4 * static_cast<int>(title.size()), top + 8, title, 24);
+  for (int i = 0; i < option.num_choices; ++i)
+  {
+    const int y = top + POPUP_TITLE_H + i * CHOICE_PITCH;
+    if (i == m_popup_row)
+      Fill(POPUP_X + 4, y - 2, POPUP_W - 8, CHOICE_H + 4, CURSOR);
+    Box(POPUP_X + 8, y, POPUP_W - 16, CHOICE_H, PANEL);
+    Text(POPUP_X + 18, y + 9, option.choices[i], 18);
+    if (i == m_choices[option.setting])
+      Box(POPUP_X + POPUP_W - 30, y + 7, 12, 12, SWITCH_ON);
+  }
+}
+
 const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
 {
   m_font = font;
@@ -477,7 +586,19 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
         Box(ROW_X, y, ROW_W, OPTION_H, PANEL);
         Text(ROW_X + 7, y + 6, option.name, 29);
         std::string description = option.description;
-        if (option.console >= 0)
+        if (option.kind == Kind::Selector)
+        {
+          const std::string value =
+              option.choices[std::clamp(m_choices[option.setting], 0, option.num_choices - 1)];
+          Box(216, y + 6, 88, 20, WHITE);
+          Text(260 - 4 * static_cast<int>(value.size()), y + 12, value, 11);
+        }
+        else if (option.kind == Kind::Button)
+        {
+          Box(248, y + 6, 56, 20, WHITE);
+          Text(256, y + 12, "Reset", 5);
+        }
+        else if (option.kind == Kind::Clock)
         {
           const int percent = m_clocks[option.console];
           description = percent == 100 ? "Normal speed" : "Underclocked";
@@ -492,11 +613,11 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
           Box(260, y + 8, 40, 16, on ? SWITCH_ON : SWITCH_OFF);
           Box(on ? 285 : 261, y + 9, 14, 14, WHITE);
         }
-        Text(ROW_X + 7, y + 19, description, 29, 0x444444);
+        Text(ROW_X + 7, y + 19, description, option.kind == Kind::Selector ? 25 : 29, 0x444444);
       }
       ScrollBar(OPTION_Y, VISIBLE_OPTIONS * OPTION_PITCH - (OPTION_PITCH - OPTION_H), m_first_row,
                 VISIBLE_OPTIONS, page.count);
-      on_clock = page.count > 0 && page.options[m_row].console >= 0;
+      on_clock = page.count > 0 && page.options[m_row].kind == Kind::Clock;
     }
 
     const char* controls = "A: Select    B: Back";
@@ -506,6 +627,8 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
       controls = "B: Back";
     else if (on_clock)
       controls = "A: Type value  B: Back";
+    if (m_popup >= 0)
+      controls = "A: Select    B: Close";
     Text(12, 210, controls, 32);
     if (!m_notice.empty())
       Text(12, 224, m_notice, 33);
@@ -513,6 +636,8 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
       Text(12, 224, on_clock ? "Left/Right: 5%" : "SELECT: Games", 32);
     Box(BUTTON_X - BUTTON_R, BUTTON_Y - BUTTON_R, 2 * BUTTON_R, 2 * BUTTON_R, PANEL);
     Text(BUTTON_X - 8, BUTTON_Y - 4, "<-", 2);
+    if (m_popup >= 0)
+      DrawPopup();
   }
   else
   {

@@ -102,6 +102,7 @@ To update, install the new CIA over the old one. Your games, saves and settings 
 ```
 sdmc:/3ds/Dolphin/
   Games/      your GameCube and Wii games
+  Covers/     box art for the menu
   Saves/      GC/ (memory cards) and Wii/ (the Wii's memory with its saves)
   Config/     settings, controller mappings, and GameSettings/ (settings for single games)
   Load/       for mods (nothing uses it yet)
@@ -148,11 +149,18 @@ down to see the rest, and press B to go back.
 | Category | Settings |
 | --- | --- |
 | CPU | CPU core: `JIT`, `JIT (compat.)`, cached interpreter or interpreter. Virtual GC and Wii CPU clock, 10 to 100% (tap to type, or D-Pad Left/Right). Dual core: fastest, in step or only if stable |
-| Video and Audio | `3DS GPU`, `3DS GPU (compat.)` or software video. Audio on or off |
-| Emulator | Frameskip: off, 1, 2, 3 or auto |
+| Video and Audio | `3DS GPU`, `3DS GPU (compat.)` or software video. Audio on or off. Screen size: 4:3 or stretched |
+| Emulator | Frameskip: off, 1, 2, 3 or auto. Reset to defaults (the controls stay) |
 | Controls | Nothing yet |
 
-Dolphin3DS remembers what you choose.
+Screen size, frameskip and other choices of several open a list: tap one, or choose it with A. B
+closes the list. Dolphin3DS remembers what you choose.
+
+While you're in the menu, the top screen shows the highlighted game: its box art, title, console,
+region and game ID. For box art, put a PNG into `Covers/`, named after the game ID shown there (such
+as `GALE01.png`) or after the game's file (`My Game.iso` takes `My Game.png`). It can be up to
+1024×1024 pixels; around 200×280 is plenty. Without one, the disc's own banner is shown if it has
+one.
 
 A lower CPU clock gives the emulated console's CPU less to do in each frame. It can help a game whose
 speed is held back by the CPU, but the game itself may drop frames or misbehave. At 100%, games that

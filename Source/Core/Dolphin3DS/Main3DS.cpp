@@ -3,7 +3,8 @@
 
 // Dolphin3DS: Dolphin for the New Nintendo 3DS (homebrew, devkitARM/libctru).
 //
-// Top screen: status text, then the emulated picture. Bottom screen: game list and controls.
+// Top screen: details of the highlighted game, then the emulated picture. Bottom screen: game list,
+// settings and controls.
 
 #include <algorithm>
 #include <array>
@@ -61,6 +62,7 @@
 #include "Dolphin3DS/Settings.h"
 #include "Dolphin3DS/Storage.h"
 #include "Dolphin3DS/ThreadHooks.h"
+#include "Dolphin3DS/TopView.h"
 #include "Dolphin3DS/TraceReport.h"
 
 // The heap and linear heap sizes are managed by HeapCTR.cpp.
@@ -508,6 +510,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   Dolphin3DS::Present::EnterEmulationMode();
   s_stop_requested = false;
   Dolphin3DS::Settings::ApplyFrameskip();
+  Dolphin3DS::Settings::ApplyScreenSize();
 
   if (!BootManager::BootCore(system, std::move(boot), wsi))
   {
@@ -680,31 +683,88 @@ void OpenMenu(Dolphin3DS::MenuView* menu)
   menu->Resume();
 }
 
+// While the menu is up, the top screen shows the highlighted game instead of the text console.
+void OpenTopScreen(Dolphin3DS::TopView* top)
+{
+  gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+  gfxSetDoubleBuffering(GFX_TOP, false);
+  top->Invalidate();
+}
+
 void CloseMenu()
 {
   consoleInit(GFX_BOTTOM, &s_bottom_console);
   Dolphin3DS::BottomScreen::SetHidden(false);
 }
 
-void DrawMenu(Dolphin3DS::MenuView* menu)
+// A framebuffer is stored a column at a time, bottom row first, blue first.
+void CopyToScreen(gfxScreen_t screen, const std::vector<u32>& pixels, int width, int height)
 {
-  constexpr int WIDTH = Dolphin3DS::MenuView::WIDTH;
-  constexpr int HEIGHT = Dolphin3DS::MenuView::HEIGHT;
-  const auto& pixels = menu->Draw(consoleGetDefault()->font.gfx);
-  u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
-  // The framebuffer is stored a column at a time, bottom row first, blue first.
-  for (int x = 0; x < WIDTH; ++x)
+  u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, nullptr, nullptr);
+  for (int x = 0; x < width; ++x)
   {
-    u8* out = fb + size_t(x) * HEIGHT * 3;
-    for (int y = HEIGHT - 1; y >= 0; --y)
+    u8* out = fb + size_t(x) * height * 3;
+    for (int y = height - 1; y >= 0; --y)
     {
-      const u32 color = pixels[y * WIDTH + x];
+      const u32 color = pixels[y * width + x];
       *out++ = u8(color);
       *out++ = u8(color >> 8);
       *out++ = u8(color >> 16);
     }
   }
 }
+
+void DrawMenu(Dolphin3DS::MenuView* menu)
+{
+  CopyToScreen(GFX_BOTTOM, menu->Draw(consoleGetDefault()->font.gfx),
+               Dolphin3DS::MenuView::WIDTH, Dolphin3DS::MenuView::HEIGHT);
+}
+
+// Keeps the top screen on the highlighted game. The box art is read from the SD card only once the
+// cursor has rested on a game, so that scrolling through the list stays smooth.
+class TopScreen
+{
+public:
+  // After the list of games has changed.
+  void Forget() { m_game = -1; }
+  void Open() { OpenTopScreen(&m_view); }
+
+  void Update(const std::vector<Dolphin3DS::GameList::Entry>& games, int cursor)
+  {
+    constexpr int ART_DELAY_FRAMES = 10;
+    const int game = games.empty() ? -2 : cursor;
+    if (game != m_game)
+    {
+      m_game = game;
+      m_wait = ART_DELAY_FRAMES;
+      if (game < 0)
+      {
+        m_view.SetGame({});
+      }
+      else
+      {
+        const auto& entry = games[game];
+        m_view.SetGame({entry.title, entry.platform, entry.region, entry.game_id});
+      }
+    }
+    else if (m_wait > 0 && --m_wait == 0 && game >= 0)
+    {
+      Dolphin3DS::GameList::Image art;
+      if (Dolphin3DS::GameList::LoadArt(games[game], &art))
+        m_view.SetArt(art.rgba.data(), art.width, art.height);
+    }
+    if (m_view.NeedsRedraw())
+    {
+      CopyToScreen(GFX_TOP, m_view.Draw(consoleGetDefault()->font.gfx),
+                   Dolphin3DS::TopView::WIDTH, Dolphin3DS::TopView::HEIGHT);
+    }
+  }
+
+private:
+  Dolphin3DS::TopView m_view;
+  int m_game = -1;  // the game shown; -1 = none yet, -2 = the list is empty
+  int m_wait = 0;
+};
 
 Dolphin3DS::MenuView::Input ReadMenuInput()
 {
@@ -757,6 +817,19 @@ std::optional<int> AskForCPUClock(bool wii, int current, bool* failed)
   return value;
 }
 
+void LoadMenuSettings(Dolphin3DS::MenuView* menu)
+{
+  using Menu = Dolphin3DS::MenuView;
+  menu->SetChoice(Menu::CPU_CORE, Dolphin3DS::Settings::GetCPUChoice());
+  menu->SetChoice(Menu::RENDERER, Dolphin3DS::Settings::GetRendererChoice());
+  menu->SetChoice(Menu::DUAL_CORE, Dolphin3DS::Settings::GetDualCoreChoice());
+  menu->SetChoice(Menu::AUDIO, Dolphin3DS::Settings::GetAudio());
+  menu->SetChoice(Menu::FRAMESKIP, Dolphin3DS::Settings::GetFrameskip());
+  menu->SetChoice(Menu::SCREEN_SIZE, Dolphin3DS::Settings::GetStretched());
+  menu->SetClock(0, Dolphin3DS::Settings::GetCPUClock(false));
+  menu->SetClock(1, Dolphin3DS::Settings::GetCPUClock(true));
+}
+
 void SetMenuGames(Dolphin3DS::MenuView* menu, const std::vector<Dolphin3DS::GameList::Entry>& games)
 {
   std::vector<Dolphin3DS::MenuView::Game> list;
@@ -765,22 +838,6 @@ void SetMenuGames(Dolphin3DS::MenuView* menu, const std::vector<Dolphin3DS::Game
   menu->SetGames(std::move(list), Dolphin3DS::Settings::GamesDir());
 }
 
-void ShowTopScreenInfo(const Dolphin3DS::MemoryMode::MemoryInfo& memory)
-{
-  consoleSelect(&s_top_console);
-  consoleClear();
-  std::printf("\x1b[36m%s\x1b[0m\n%s\n\n", VERSION_STRING, Dolphin3DS::Settings::RootDir().c_str());
-  std::printf("%s\n\n", Dolphin3DS::MemoryMode::Describe(memory).c_str());
-  std::printf("Free memory: %lu MiB\n\n",
-              static_cast<unsigned long>(osGetMemRegionFree(MEMREGION_APPLICATION) >> 20));
-  std::printf("What to expect:\n"
-              " - GameCube and Wii games start and run, but\n"
-              "   well below full speed.\n"
-              " - The bottom screen shows the speed.\n\n"
-              "If a game hangs or looks wrong, tap the gear\n"
-              "and change: dual core first, then the CPU and\n"
-              "the video renderer.\n");
-}
 }  // namespace
 
 namespace Dolphin3DS::Frontend
@@ -813,7 +870,8 @@ int main()
   osSetSpeedupEnable(true);
 
   const Dolphin3DS::MemoryMode::MemoryInfo memory = Dolphin3DS::MemoryMode::Query();
-  ShowTopScreenInfo(memory);
+  consoleSelect(&s_top_console);
+  std::printf("\x1b[36m%s\x1b[0m\n", VERSION_STRING);
 
   if (CheckMemoryMode(memory))
   {
@@ -853,16 +911,12 @@ int main()
   std::vector<Dolphin3DS::GameList::Entry> games =
       Dolphin3DS::GameList::Scan(Dolphin3DS::Settings::GamesDir());
   Dolphin3DS::MenuView menu;
-  SetMenuGames(&menu, games);
   using Menu = Dolphin3DS::MenuView;
-  menu.SetChoice(Menu::CPU_CORE, Dolphin3DS::Settings::GetCPUChoice());
-  menu.SetChoice(Menu::RENDERER, Dolphin3DS::Settings::GetRendererChoice());
-  menu.SetChoice(Menu::DUAL_CORE, Dolphin3DS::Settings::GetDualCoreChoice());
-  menu.SetChoice(Menu::AUDIO, Dolphin3DS::Settings::GetAudio());
-  menu.SetChoice(Menu::FRAMESKIP, Dolphin3DS::Settings::GetFrameskip());
-  menu.SetClock(0, Dolphin3DS::Settings::GetCPUClock(false));
-  menu.SetClock(1, Dolphin3DS::Settings::GetCPUClock(true));
+  SetMenuGames(&menu, games);
+  LoadMenuSettings(&menu);
   OpenMenu(&menu);
+  TopScreen top;
+  top.Open();
 
   while (aptMainLoop())
   {
@@ -880,14 +934,14 @@ int main()
     case Dolphin3DS::MenuView::Action::Play:
       CloseMenu();
       RunGame(games[menu.Cursor()], wsi);
-      consoleInit(GFX_TOP, &s_top_console);
-      ShowTopScreenInfo(memory);
       OpenMenu(&menu);
+      top.Open();
       DrawMenu(&menu);
       break;
     case Dolphin3DS::MenuView::Action::Rescan:
       games = Dolphin3DS::GameList::Scan(Dolphin3DS::Settings::GamesDir());
       SetMenuGames(&menu, games);
+      top.Forget();
       break;
     case Dolphin3DS::MenuView::Action::ChangeSetting:
     {
@@ -909,8 +963,16 @@ int main()
       case Menu::FRAMESKIP:
         Dolphin3DS::Settings::SetFrameskip(choice);
         break;
+      case Menu::SCREEN_SIZE:
+        Dolphin3DS::Settings::SetStretched(choice != 0);
+        break;
       }
     }
+      break;
+    case Dolphin3DS::MenuView::Action::ResetDefaults:
+      Dolphin3DS::Settings::ResetToDefaults();
+      LoadMenuSettings(&menu);
+      menu.SetNotice("Settings reset");
       break;
     case Dolphin3DS::MenuView::Action::ChangeClock:
       Dolphin3DS::Settings::SetCPUClock(menu.EditedClock() == 1, menu.Clock(menu.EditedClock()));
@@ -930,6 +992,8 @@ int main()
       // A button still held from the keyboard mustn't count as a new press.
       hidScanInput();
       OpenMenu(&menu);
+      // The keyboard drew over both screens.
+      top.Open();
       break;
     }
     case Dolphin3DS::MenuView::Action::None:
@@ -937,6 +1001,7 @@ int main()
     }
     if (menu.NeedsRedraw())
       DrawMenu(&menu);
+    top.Update(games, menu.Cursor());
 
     gfxFlushBuffers();
     gfxSwapBuffers();

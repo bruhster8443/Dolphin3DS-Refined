@@ -7,6 +7,8 @@ add_executable(dolphin-3ds
   MemoryMode.h
   MenuView.cpp
   MenuView.h
+  TopView.cpp
+  TopView.h
   BottomScreen.cpp
   BottomScreen.h
   CpuBenchmark.cpp

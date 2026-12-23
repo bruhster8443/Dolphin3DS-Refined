@@ -11,6 +11,7 @@
 // in place from romfs:/Sys/. The SD card folder holds only the user's data:
 //
 //   sdmc:/3ds/Dolphin/Games/            .iso/.gcm/.rvz/.gcz/.ciso/.wia/.wbfs/.dol/.elf files
+//   sdmc:/3ds/Dolphin/Covers/           box art for the menu: <game ID>.png or <file name>.png
 //   sdmc:/3ds/Dolphin/Config/           Dolphin.ini, controller settings, GameSettings/
 //   sdmc:/3ds/Dolphin/Saves/            GC/ (memory cards), Wii/ (NAND), States/ (save states)
 //   sdmc:/3ds/Dolphin/Cache/            rebuilt when needed, safe to delete
@@ -28,6 +29,7 @@ std::string SysDir();
 bool SysIsBundled();
 std::string UserDir();
 std::string GamesDir();
+std::string CoversDir();
 std::string ConfigDir();
 std::string SavesDir();
 std::string CacheDir();
@@ -75,6 +77,15 @@ int GetFrameskip();
 void SetFrameskip(int choice);
 // Call before booting a game.
 void ApplyFrameskip();
+
+// The picture's shape on the top screen: 4:3 with black sides, or stretched over all of it.
+bool GetStretched();
+void SetStretched(bool stretched);
+// Call before booting a game.
+void ApplyScreenSize();
+
+// Puts everything in the settings menu back. The controls stay.
+void ResetToDefaults();
 
 // The renderer: 0 = 3DS GPU, 1 = 3DS GPU with the vertices on the CPU (slower, in case something
 // looks wrong), 2 = software.

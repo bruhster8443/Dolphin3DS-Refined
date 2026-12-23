@@ -21,9 +21,10 @@ namespace
 {
 constexpr int SCREEN_WIDTH = 400;
 constexpr int SCREEN_HEIGHT = 240;
-// GameCube games are 4:3; letterbox into 320x240 in the middle of the top screen.
-constexpr int VIEW_WIDTH = 320;
-constexpr int VIEW_X = (SCREEN_WIDTH - VIEW_WIDTH) / 2;
+// GameCube games are 4:3; letterbox into 320x240 in the middle of the top screen, unless the
+// picture is to be stretched.
+constexpr int LETTERBOX_WIDTH = 320;
+std::atomic<bool> s_stretched{false};
 
 std::mutex s_lock;
 // Staging copy in the top screen's native layout: column-major, 240 pixels per column, bottom
@@ -45,10 +46,12 @@ void OnFrame(const u8* rgba, u32 width, u32 height, u32 stride,
 
   std::lock_guard lk(s_lock);
   std::fill(s_staging.begin(), s_staging.end(), 0x000000FFu);
-  for (int dx = 0; dx < VIEW_WIDTH; ++dx)
+  const int view_width = s_stretched ? SCREEN_WIDTH : LETTERBOX_WIDTH;
+  const int view_x = (SCREEN_WIDTH - view_width) / 2;
+  for (int dx = 0; dx < view_width; ++dx)
   {
-    const int sx = left + dx * src_w / VIEW_WIDTH;
-    u32* column = &s_staging[size_t(VIEW_X + dx) * SCREEN_HEIGHT];
+    const int sx = left + dx * src_w / view_width;
+    u32* column = &s_staging[size_t(view_x + dx) * SCREEN_HEIGHT];
     for (int dy = 0; dy < SCREEN_HEIGHT; ++dy)
     {
       const int sy = top + dy * src_h / SCREEN_HEIGHT;
@@ -70,6 +73,11 @@ void Initialize()
 void Shutdown()
 {
   SW::CTR::SetPresentCallback(nullptr);
+}
+
+void SetStretched(bool stretched)
+{
+  s_stretched = stretched;
 }
 
 void EnterEmulationMode()

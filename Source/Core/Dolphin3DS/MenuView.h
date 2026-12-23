@@ -19,7 +19,7 @@ class MenuView
 public:
   static constexpr int WIDTH = 320;
   static constexpr int HEIGHT = 240;
-  // The categories of the settings, and the settings that are chosen with switches.
+  // The categories of the settings, and the settings that are chosen with switches or selectors.
   enum Page
   {
     PAGE_HOME = -1,  // the list of categories
@@ -36,6 +36,7 @@ public:
     DUAL_CORE,
     AUDIO,      // 0 = off, 1 = on
     FRAMESKIP,  // 0 = off, 1 to 3 frames, 4 = auto
+    SCREEN_SIZE,  // 0 = 4:3, 1 = stretched
     NUM_SETTINGS,
   };
 
@@ -68,6 +69,7 @@ public:
     ChangeSetting,  // Choice(EditedSetting()) has a new value
     ChangeClock,    // Clock(EditedClock()) has a new value
     TypeClock,      // ask for a new value of Clock(EditedClock())
+    ResetDefaults,  // put every setting back and tell the menu the new values
   };
 
   void SetGames(std::vector<Game> games, std::string games_dir);
@@ -81,6 +83,8 @@ public:
   // A line in the settings, until the next input.
   void SetNotice(std::string notice);
   int Cursor() const { return m_cursor; }
+  // The selector's list of choices is over the settings.
+  bool IsChoosing() const { return m_popup >= 0; }
   // Call when the menu gets the screen back: it forgets a touch in progress, waits for the screen
   // to be let go, and draws everything again.
   void Resume()
@@ -107,6 +111,11 @@ private:
   void MoveRow(int delta);
   Action Tap(int x, int y);
   Action Select(int row);
+  Action SetSelected(int setting, int value);
+  Action Pick(int choice);
+  Action TapPopup(int x, int y);
+  void ClosePopup();
+  void DrawPopup();
 
   void Fill(int x, int y, int w, int h, std::uint32_t color);
   void Box(int x, int y, int w, int h, std::uint32_t fill);
@@ -125,6 +134,8 @@ private:
   int m_edited_setting = 0;
   int m_row = 0;
   int m_first_row = 0;  // first setting on the screen
+  int m_popup = -1;     // the row whose selector is open, or -1
+  int m_popup_row = 0;  // the cursor in its choices
   std::array<int, 2> m_clocks{100, 100};
   int m_edited_clock = 0;
   std::string m_notice;

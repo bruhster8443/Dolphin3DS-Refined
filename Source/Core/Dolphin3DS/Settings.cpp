@@ -20,6 +20,7 @@
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Dolphin3DS/Present.h"
 #include "VideoBackends/Software/CTRGPU.h"
 #include "VideoCommon/FrameSkip.h"
 
@@ -48,6 +49,11 @@ std::string UserDir()
 std::string GamesDir()
 {
   return RootDir() + "Games" DIR_SEP;
+}
+
+std::string CoversDir()
+{
+  return RootDir() + "Covers" DIR_SEP;
 }
 
 std::string ConfigDir()
@@ -131,7 +137,7 @@ bool EnsureDirectories(std::string* error)
   }
 
   for (const std::string& dir :
-       {GamesDir(), ConfigDir() + GAMESETTINGS_DIR DIR_SEP, SavesDir() + GC_USER_DIR DIR_SEP,
+       {GamesDir(), CoversDir(), ConfigDir() + GAMESETTINGS_DIR DIR_SEP, SavesDir() + GC_USER_DIR DIR_SEP,
         SavesDir() + WII_USER_DIR DIR_SEP, SavesDir() + "States" DIR_SEP, CacheDir(), LoadDir()})
   {
     if (!File::CreateFullPath(dir) && !File::IsDirectory(dir))
@@ -352,6 +358,7 @@ const Config::Info<int> GC_CPU_CLOCK{{Config::System::Main, "Dolphin3DS", "GCCPU
 const Config::Info<int> WII_CPU_CLOCK{{Config::System::Main, "Dolphin3DS", "WiiCPUClock"}, 100};
 const Config::Info<int> FRAMESKIP{{Config::System::Main, "Dolphin3DS", "Frameskip"},
                                   FRAMESKIP_AUTO};
+const Config::Info<bool> STRETCHED{{Config::System::Main, "Dolphin3DS", "Stretched"}, false};
 }  // namespace
 
 bool GetAudio()
@@ -381,6 +388,37 @@ void ApplyFrameskip()
   const int choice = GetFrameskip();
   FrameSkip::s_max_skip = choice == FRAMESKIP_AUTO ? 3 : 0;
   FrameSkip::s_fixed_skip = choice == FRAMESKIP_AUTO ? 0 : choice;
+}
+
+bool GetStretched()
+{
+  return Config::Get(STRETCHED);
+}
+
+void SetStretched(bool stretched)
+{
+  Config::SetBase(STRETCHED, stretched);
+  Config::Save();
+}
+
+void ApplyScreenSize()
+{
+  Present::SetStretched(GetStretched());
+  SW::CTRGPU::SetStretched(GetStretched());
+}
+
+void ResetToDefaults()
+{
+  SetCPUChoice(0);
+  SetRendererChoice(0);
+  Config::SetBase(Config::MAIN_ALWAYS_DUAL_CORE, Config::MAIN_ALWAYS_DUAL_CORE.GetDefaultValue());
+  Config::SetBase(Config::MAIN_GAME_AHEAD_OF_VIDEO,
+                  Config::MAIN_GAME_AHEAD_OF_VIDEO.GetDefaultValue());
+  SetCPUClock(false, MAX_CPU_CLOCK);
+  SetCPUClock(true, MAX_CPU_CLOCK);
+  SetAudio(true);
+  SetFrameskip(FRAMESKIP_AUTO);
+  SetStretched(false);
 }
 
 int GetCPUClock(bool wii)

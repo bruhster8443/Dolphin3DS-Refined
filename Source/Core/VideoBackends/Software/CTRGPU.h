@@ -38,6 +38,8 @@ void ClearEfb(const MathUtil::Rectangle<int>& rc, bool color, bool alpha, bool z
 bool CopyEfb(const FramebufferCopyResolvedData& copy);
 // Copies the GPU's EFB into the software EFB so an EFB copy or peek sees the drawn pixels.
 void ReadbackEfb(const MathUtil::Rectangle<int>& rc, bool depth);
+// Whether PresentEfb fills the whole top screen instead of a 4:3 part in the middle. Any thread.
+void SetStretched(bool stretched);
 // Shows the EFB on the top screen (instead of copying it to an XFB in RAM).
 void PresentEfb(const MathUtil::Rectangle<int>& rc);
 

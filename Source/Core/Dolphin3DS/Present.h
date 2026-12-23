@@ -12,6 +12,9 @@ void Initialize();
 void Shutdown();
 
 // Main thread: switch the top screen between the text console and emulator output.
+// The picture over the whole top screen instead of 4:3 in the middle of it.
+void SetStretched(bool stretched);
+
 void EnterEmulationMode();
 void LeaveEmulationMode();
 
