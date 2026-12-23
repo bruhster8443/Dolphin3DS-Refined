@@ -3,6 +3,9 @@
 
 #include "Dolphin3DS/Settings.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -340,6 +343,46 @@ void ApplyFirstRunDefaults()
     File::WriteStringToFile(input_marker, "Delete this file to reset the controls once.\n");
     NOTICE_LOG_FMT(COMMON, "Dolphin3DS: wrote the default controls");
   }
+}
+
+namespace
+{
+const Config::Info<int> GC_CPU_CLOCK{{Config::System::Main, "Dolphin3DS", "GCCPUClock"}, 100};
+const Config::Info<int> WII_CPU_CLOCK{{Config::System::Main, "Dolphin3DS", "WiiCPUClock"}, 100};
+}  // namespace
+
+int GetCPUClock(bool wii)
+{
+  const int percent = Config::Get(wii ? WII_CPU_CLOCK : GC_CPU_CLOCK);
+  return std::clamp(percent, MIN_CPU_CLOCK, MAX_CPU_CLOCK);
+}
+
+void SetCPUClock(bool wii, int percent)
+{
+  Config::SetBase(wii ? WII_CPU_CLOCK : GC_CPU_CLOCK,
+                  std::clamp(percent, MIN_CPU_CLOCK, MAX_CPU_CLOCK));
+  Config::Save();
+}
+
+void ApplyCPUClock(bool wii)
+{
+  const int percent = GetCPUClock(wii);
+  if (percent == 100)
+  {
+    Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_OVERCLOCK_ENABLE);
+    Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_OVERCLOCK);
+    return;
+  }
+  // This goes over the game's own settings, and is never saved as Dolphin's setting.
+  Config::SetCurrent(Config::MAIN_OVERCLOCK_ENABLE, true);
+  Config::SetCurrent(Config::MAIN_OVERCLOCK, percent / 100.0f);
+}
+
+int ActiveCPUClock()
+{
+  if (!Config::Get(Config::MAIN_OVERCLOCK_ENABLE))
+    return 100;
+  return static_cast<int>(std::lround(Config::Get(Config::MAIN_OVERCLOCK) * 100.0f));
 }
 
 int GetRendererChoice()

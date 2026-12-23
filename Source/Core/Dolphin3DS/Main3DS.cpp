@@ -14,8 +14,10 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <fmt/format.h>
@@ -30,6 +32,7 @@
 #include "Common/Config/Config.h"
 #include "Common/Hash.h"
 #include "Common/Logging/Log.h"
+#include "Common/StringUtil.h"
 #include "Common/WindowSystemInfo.h"
 #include "Core/Boot/Boot.h"
 #include "Core/BootManager.h"
@@ -469,6 +472,12 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     return;
   }
 
+  // A .dol or .elf file says itself which console it's for.
+  bool wii_clock = entry.platform == "Wii";
+  if (const auto* executable = std::get_if<BootParameters::Executable>(&boot->parameters))
+    wii_clock = executable->reader->IsWii();
+  Dolphin3DS::Settings::ApplyCPUClock(wii_clock);
+
   // Bottom screen while the game runs: a fixed panel (game, speed, memory), and Dolphin's
   // warnings and errors scrolling underneath it.
   const bool is_wii = entry.platform == "Wii";
@@ -509,6 +518,17 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     Screen::LeaveGameLayout();
     return;
   }
+
+  // The game's own settings have been loaded by now.
+  if (const int clock = Dolphin3DS::Settings::ActiveCPUClock(); clock != 100)
+  {
+    const std::string suffix = "  CPU " + std::to_string(clock) + "%";
+    Screen::SetPanelLine(
+        0, entry.title.substr(0, Dolphin3DS::BottomScreen::COLUMNS - suffix.size()) + suffix,
+        "\x1b[36m");
+  }
+  NOTICE_LOG_FMT(COMMON, "Dolphin3DS: virtual CPU clock {}%",
+                 Dolphin3DS::Settings::ActiveCPUClock());
 
   // Speed is measured from emulated CPU time here rather than from Dolphin's own speed meter,
   // which needs two samples within one second and so goes blank below ~0.1% speed.
@@ -657,7 +677,7 @@ void OpenMenu(Dolphin3DS::MenuView* menu)
   Dolphin3DS::BottomScreen::SetHidden(true);
   gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
   gfxSetDoubleBuffering(GFX_BOTTOM, false);
-  menu->ResetTouch();
+  menu->Resume();
 }
 
 void CloseMenu()
@@ -693,6 +713,9 @@ Dolphin3DS::MenuView::Input ReadMenuInput()
   const u32 repeat = hidKeysDownRepeat();
   input.up = repeat & KEY_UP;
   input.down = repeat & KEY_DOWN;
+  // The D-Pad only: a Circle Pad pushed not quite straight up mustn't change a value.
+  input.left = down & KEY_DLEFT;
+  input.right = down & KEY_DRIGHT;
   input.accept = down & KEY_A;
   input.back = down & KEY_B;
   input.rescan = down & KEY_X;
@@ -708,6 +731,32 @@ Dolphin3DS::MenuView::Input ReadMenuInput()
     input.y = touch.py;
   }
   return input;
+}
+
+// Asks for a CPU clock with the system's software keyboard. Returns nothing if the player cancels,
+// and sets *failed if the keyboard didn't work.
+std::optional<int> AskForCPUClock(bool wii, int current, bool* failed)
+{
+  SwkbdState keyboard;
+  swkbdInit(&keyboard, SWKBD_TYPE_NUMPAD, 2, 3);
+  char hint[64];
+  std::snprintf(hint, sizeof(hint), "%s CPU clock %d-%d%%, now %d%%", wii ? "Wii" : "GC",
+                Dolphin3DS::Settings::MIN_CPU_CLOCK, Dolphin3DS::Settings::MAX_CPU_CLOCK, current);
+  swkbdSetHintText(&keyboard, hint);
+  swkbdSetValidation(&keyboard, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+
+  char text[16] = {};
+  const SwkbdButton button = swkbdInputText(&keyboard, text, sizeof(text));
+  *failed = button == SWKBD_BUTTON_NONE && swkbdGetResult(&keyboard) < 0;
+  if (*failed)
+    WARN_LOG_FMT(COMMON, "Software keyboard failed: {}", int(swkbdGetResult(&keyboard)));
+  if (button != SWKBD_BUTTON_CONFIRM)
+    return std::nullopt;
+
+  int value = 0;
+  if (!TryParse(text, &value, 10))
+    return std::nullopt;
+  return value;
 }
 
 void SetMenuGames(Dolphin3DS::MenuView* menu, const std::vector<Dolphin3DS::GameList::Entry>& games)
@@ -810,6 +859,8 @@ int main()
   menu.SetChoice(0, Dolphin3DS::Settings::GetCPUChoice());
   menu.SetChoice(1, Dolphin3DS::Settings::GetRendererChoice());
   menu.SetChoice(2, Dolphin3DS::Settings::GetDualCoreChoice());
+  menu.SetClock(0, Dolphin3DS::Settings::GetCPUClock(false));
+  menu.SetClock(1, Dolphin3DS::Settings::GetCPUClock(true));
   OpenMenu(&menu);
 
   while (aptMainLoop())
@@ -845,6 +896,26 @@ int main()
       else
         Dolphin3DS::Settings::SetDualCoreChoice(menu.Choice(2));
       break;
+    case Dolphin3DS::MenuView::Action::ChangeClock:
+      Dolphin3DS::Settings::SetCPUClock(menu.EditedClock() == 1, menu.Clock(menu.EditedClock()));
+      break;
+    case Dolphin3DS::MenuView::Action::TypeClock:
+    {
+      const int console = menu.EditedClock();
+      bool failed = false;
+      const auto value = AskForCPUClock(console == 1, menu.Clock(console), &failed);
+      if (value)
+      {
+        menu.SetClock(console, *value);
+        Dolphin3DS::Settings::SetCPUClock(console == 1, menu.Clock(console));
+      }
+      if (failed)
+        menu.SetNotice("No keyboard: use Left/Right");
+      // A button still held from the keyboard mustn't count as a new press.
+      hidScanInput();
+      OpenMenu(&menu);
+      break;
+    }
     case Dolphin3DS::MenuView::Action::None:
       break;
     }

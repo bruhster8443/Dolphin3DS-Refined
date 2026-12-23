@@ -17,6 +17,11 @@
 //   sdmc:/3ds/Dolphin/Load/             mods: Riivolution/, Textures/, GraphicMods/ ...
 namespace Dolphin3DS::Settings
 {
+// The range of the virtual CPU's clock, in percent of the real console's. Below 100, the emulated
+// CPU does less work in each frame, which is less work for the 3DS as well.
+constexpr int MIN_CPU_CLOCK = 10;
+constexpr int MAX_CPU_CLOCK = 100;
+
 std::string RootDir();
 // romfs:/Sys/ normally; sdmc:/3ds/Dolphin/Sys/ if the CIA was built without RomFS.
 std::string SysDir();
@@ -49,6 +54,15 @@ void ApplyFirstRunDefaults();
 // game misbehaves), 2 = cached interpreter, 3 = interpreter.
 int GetCPUChoice();
 void SetCPUChoice(int choice);
+
+// The virtual CPU clock in percent, kept separately for GameCube and Wii games.
+int GetCPUClock(bool wii);
+void SetCPUClock(bool wii, int percent);
+// Call before booting a game. At 100, Dolphin's settings for the game stay as they are: some games
+// come with a clock of their own.
+void ApplyCPUClock(bool wii);
+// The clock that the booted game runs at, in percent.
+int ActiveCPUClock();
 
 // The renderer: 0 = 3DS GPU, 1 = 3DS GPU with the vertices on the CPU (slower, in case something
 // looks wrong), 2 = software.

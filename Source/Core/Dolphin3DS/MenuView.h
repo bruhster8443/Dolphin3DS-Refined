@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "Dolphin3DS/Settings.h"
+
 // The bottom screen menu shown when no game is running: the game list and the settings.
 // Layout, drawing and input handling only, without libctru, so that it can be tried on a PC.
 namespace Dolphin3DS
@@ -29,6 +31,8 @@ public:
   {
     bool up = false;
     bool down = false;
+    bool left = false;
+    bool right = false;
     bool accept = false;     // A
     bool back = false;       // B
     bool rescan = false;     // X
@@ -46,15 +50,29 @@ public:
     Play,           // the game at Cursor()
     Rescan,
     ChangeSetting,  // Choice(Tab()) has a new value
+    ChangeClock,    // Clock(EditedClock()) has a new value
+    TypeClock,      // ask for a new value of Clock(EditedClock())
   };
 
   void SetGames(std::vector<Game> games, std::string games_dir);
   void SetChoice(int tab, int choice) { m_choices[tab] = choice; }
   int Choice(int tab) const { return m_choices[tab]; }
+  // console: 0 = GameCube, 1 = Wii
+  void SetClock(int console, int percent);
+  int Clock(int console) const { return m_clocks[console]; }
+  int EditedClock() const { return m_edited_clock; }
+  // A line in the settings, until the next input.
+  void SetNotice(std::string notice);
   int Tab() const { return m_tab; }
   int Cursor() const { return m_cursor; }
-  // Forgets a touch in progress, and waits for the screen to be let go.
-  void ResetTouch() { m_wait_for_release = true; }
+  // Call when the menu gets the screen back: it forgets a touch in progress, waits for the screen
+  // to be let go, and draws everything again.
+  void Resume()
+  {
+    m_wait_for_release = true;
+    m_was_touching = false;
+    m_dirty = true;
+  }
 
   // Call once per frame. NeedsRedraw() tells whether anything on the screen changed.
   Action Update(const Input& input);
@@ -66,6 +84,10 @@ public:
 private:
   void MoveCursor(int delta);
   void ScrollToCursor();
+  void Drag(int y);
+  void ShowSettings(bool show);
+  void ShowTab(int tab);
+  void MoveRow(int delta);
   Action Tap(int x, int y);
   Action Select(int row);
 
@@ -73,6 +95,7 @@ private:
   void Box(int x, int y, int w, int h, std::uint32_t fill);
   void Text(int x, int y, const std::string& text, int max_chars, std::uint32_t color = 0);
   void Gear(int cx, int cy);
+  void ScrollBar(int top, int track, int first, int visible, int count);
 
   std::vector<Game> m_games;
   std::string m_games_dir;
@@ -82,6 +105,10 @@ private:
   bool m_in_settings = false;
   int m_tab = 0;
   int m_row = 0;
+  int m_first_row = 0;  // first setting on the screen
+  std::array<int, 2> m_clocks{100, 100};
+  int m_edited_clock = 0;
+  std::string m_notice;
   std::array<int, NUM_TABS> m_choices{};
 
   bool m_wait_for_release = false;

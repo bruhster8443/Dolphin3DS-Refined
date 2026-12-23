@@ -143,14 +143,20 @@ In the menu, you can use the touch screen or the buttons:
 | START | Exit |
 
 In the settings, tap a switch or press A to turn it on. L and R change between the tabs, B goes back.
+Drag or move down to see the rest of a tab.
 
 | Tab | Choices |
 | --- | --- |
 | CPU | `JIT`, `JIT (compat.)`, cached interpreter or interpreter |
+| CPU | Virtual GC and Wii CPU clock, 10 to 100%: tap to type a value, or use D-Pad Left/Right |
 | Video | `3DS GPU`, `3DS GPU (compat.)` or software |
 | Dual core | `Always (fastest)`, `Always, in step` or `Only if stable` |
 
 Dolphin3DS remembers what you choose.
+
+A lower CPU clock gives the emulated console's CPU less to do in each frame. It can help a game whose
+speed is held back by the CPU, but the game itself may drop frames or misbehave. At 100%, games that
+come with a clock setting of their own keep it.
 
 ## Troubleshooting
 
