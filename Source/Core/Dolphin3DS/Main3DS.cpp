@@ -698,7 +698,8 @@ void CloseMenu()
 }
 
 // A framebuffer is stored a column at a time, bottom row first, blue first.
-void CopyToScreen(gfxScreen_t screen, const std::vector<u32>& pixels, int width, int height)
+void CopyToScreen(gfxScreen_t screen, const std::vector<std::uint32_t>& pixels, int width,
+                  int height)
 {
   u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, nullptr, nullptr);
   for (int x = 0; x < width; ++x)
