@@ -15,27 +15,9 @@ settings](#the-jit-and-other-speed-settings) • [The 3DS GPU renderer](#the-3ds
 
 ## The bottom screen
 
-While a game runs, the bottom screen has a panel at the top:
-
-* The game's speed (as a percentage of a real GameCube/Wii) and how much game time has passed.
-* `Frames` drawn (and per second), `Free` memory, and `Heap`, the memory Dolphin itself uses.
-* What the video core spends its time on: `Cmd` (reading the game's graphics commands), `St`
-  (setting up the 3DS GPU for a draw), `Vtx` (converting vertices), `Tex` (converting textures),
-  `Copy` (screen copies and showing the frame) and `GPU` (waiting for the 3DS GPU to finish).
-* `Video` is all of those together. `Drawn` is how many of the game's frames were drawn (the others
-  were skipped), `Waits` how long the emulated CPU waited for video, and `JIT` how long it spent
-  compiling game code.
-* What the emulated CPU's core does, in percent: `Game` (the game's own code), `HW` (the console's
-  timed events), `Regs` (hardware registers), `FIFO` (sending graphics commands), `Snd` (mixing the
-  game's sounds) and `Int` (instructions that the JIT leaves to the interpreter).
-* `Core`: what happens in 1,000 cycles of that 3DS core: the instructions `done`, the cycles it
-  waited for `code` and for `data`, and the cache misses (`I` instructions, `D` data).
-* `Frame`: the game's draws in each drawn frame `>` how many the 3DS GPU got after merging them,
-  the triangles, and the textures that had to be converted.
-* The game's graphics commands per second, and how often the CPU waited for video.
-
-Dolphin's warnings and errors scroll underneath the panel, shortened to fit. The game's own debug
-output (`OSREPORT`) and the list of files it opens are left off the screen.
+While a game runs, the bottom screen shows FPS (frames drawn each second), the game's speed (as a
+percentage of a real GameCube/Wii), free memory, the game time and the game. Dolphin's warnings and
+errors, and the detailed readouts on what takes the time, go to the log.
 
 ## The log
 
@@ -255,7 +237,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
     pointers before it uses them, all registers are stored at calls and returns, and nothing runs in
     the interpreter first.
   * If the JIT can't start, for example because the code memory can't be made executable,
-    Dolphin3DS falls back to the cached interpreter and the panel says `CPU: cached`. The settings in the
+    Dolphin3DS falls back to the cached interpreter and the log says so. The settings in the
     menu switch cores.
 * **Cached interpreter** (`CPUCore = 5`): decodes each block of PowerPC code once and replays it,
   about twice as fast as the plain interpreter, and it skips the game's idle loops (waiting for the
@@ -327,7 +309,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
 ## The 3DS GPU renderer
 
 On by default. The Video and Audio settings choose the renderer (saved as `SWUseGPU` and
-`SWGpuVertices` in `GFX.ini`); the panel shows which one runs:
+`SWGpuVertices` in `GFX.ini`); the log shows which one runs:
 
 * **`GPU`:** the 3DS GPU (PICA200, through citro3d) does the per-vertex and the per-pixel work.
 * **`compat`:** Dolphin's software renderer transforms, lights and clips every vertex on the CPU, and
