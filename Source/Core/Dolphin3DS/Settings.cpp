@@ -419,6 +419,18 @@ void ResetToDefaults()
   SetAudio(true);
   SetFrameskip(FRAMESKIP_AUTO);
   SetStretched(false);
+  SetVISkip(false);
+}
+
+bool GetVISkip()
+{
+  return Config::Get(Config::GFX_HACK_VI_SKIP);
+}
+
+void SetVISkip(bool on)
+{
+  Config::SetBase(Config::GFX_HACK_VI_SKIP, on);
+  Config::Save();
 }
 
 int GetCPUClock(bool wii)

@@ -150,7 +150,7 @@ down to see the rest, and press B to go back.
 | --- | --- |
 | CPU | CPU core: `JIT`, `JIT (compat.)`, cached interpreter or interpreter. Virtual GC and Wii CPU clock, 10 to 100% (tap to type, or D-Pad Left/Right). Dual core: fastest, in step or only if stable |
 | Video and Audio | `3DS GPU`, `3DS GPU (compat.)` or software video. Audio on or off. Screen size: 4:3 or stretched |
-| Emulator | Frameskip: off, 1, 2, 3 or auto. Reset to defaults (the controls stay) |
+| Emulator | Frameskip: off, 1, 2, 3 or auto. VI Skip (risky, see below). Reset to defaults (the controls stay) |
 | Controls | Nothing yet |
 
 Screen size, frameskip and other choices of several open a list: tap one, or choose it with A. B
@@ -165,6 +165,15 @@ one.
 A lower CPU clock gives the emulated console's CPU less to do in each frame. It can help a game whose
 speed is held back by the CPU, but the game itself may drop frames or misbehave. At 100%, games that
 come with a clock setting of their own keep it.
+
+VI Skip leaves out the console's video interrupts while the emulation is behind. On a 3DS that's most
+of the time, so many games freeze with it. It's off by default. If a game hangs with it on, press
+SELECT and turn it off.
+
+While a game runs, the bottom screen shows FPS, speed, free memory, game time and the game. `UI
+Toggle` blanks everything but itself. The gear pauses the game and opens the settings that are safe
+to change then: the CPU clock, audio, screen size and frameskip. SELECT goes back to the game list.
+Dolphin's messages go to `Cache/Logs/dolphin.log`.
 
 ## Troubleshooting
 

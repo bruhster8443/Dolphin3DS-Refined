@@ -37,8 +37,11 @@ bool s_emulation_mode = false;
 void OnFrame(const u8* rgba, u32 width, u32 height, u32 stride,
              const MathUtil::Rectangle<int>& region)
 {
-  int left = std::clamp(region.left, 0, int(width));
-  int top = std::clamp(region.top, 0, int(height));
+  if (!rgba || width == 0 || height == 0)
+    return;
+  // Inside the picture, whatever the region says.
+  int left = std::clamp(region.left, 0, int(width) - 1);
+  int top = std::clamp(region.top, 0, int(height) - 1);
   int right = std::clamp(region.right, left + 1, int(width));
   int bottom = std::clamp(region.bottom, top + 1, int(height));
   const int src_w = right - left;

@@ -87,6 +87,12 @@ std::string ConsoleName(const std::string& platform)
 }
 }  // namespace
 
+std::string TopView::ConsoleLine(const std::string& platform, const std::string& region)
+{
+  const std::string console = ConsoleName(platform);
+  return region.empty() ? console : console + " - " + region;
+}
+
 void TopView::SetGame(Game game)
 {
   m_game = std::move(game);
@@ -191,6 +197,7 @@ void TopView::Text(int x, int y, const std::string& text, const std::uint8_t* fo
 
 const std::vector<std::uint32_t>& TopView::Draw(const std::uint8_t* font)
 {
+  m_pixels.resize(WIDTH * HEIGHT);
   Fill(0, 0, WIDTH, HEIGHT, BACKGROUND);
 
   RoundBox(NAME_X, NAME_Y, NAME_W, NAME_H, 0, PANEL);
@@ -226,9 +233,7 @@ const std::vector<std::uint32_t>& TopView::Draw(const std::uint8_t* font)
       y += LINE_H;
     }
 
-    std::string console = ConsoleName(m_game.platform);
-    if (!m_game.region.empty())
-      console += " - " + m_game.region;
+    const std::string console = ConsoleLine(m_game.platform, m_game.region);
     Text(TEXT_X, CONSOLE_Y, console.substr(0, TEXT_COLUMNS), font);
     Text(TEXT_X, ID_Y, m_game.game_id.empty() ? "No game ID" : m_game.game_id, font);
   }

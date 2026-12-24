@@ -10,7 +10,8 @@
 
 #include "Dolphin3DS/Settings.h"
 
-// The bottom screen menu shown when no game is running: the game list and the settings.
+// The bottom screen: the menu with the game list and the settings, and while a game runs its
+// status panel and the settings that can be changed then.
 // Layout, drawing and input handling only, without libctru, so that it can be tried on a PC.
 namespace Dolphin3DS
 {
@@ -37,6 +38,7 @@ public:
     AUDIO,      // 0 = off, 1 = on
     FRAMESKIP,  // 0 = off, 1 to 3 frames, 4 = auto
     SCREEN_SIZE,  // 0 = 4:3, 1 = stretched
+    VI_SKIP,      // 0 = off, 1 = on
     NUM_SETTINGS,
   };
 
@@ -44,6 +46,24 @@ public:
   {
     std::string title;
     std::string platform;
+  };
+
+  // The running game, as shown in its status panel.
+  struct GameInfo
+  {
+    std::string title;
+    std::string console;  // e.g. "GameCube - USA"
+    std::string game_id;
+    bool wii = false;
+  };
+
+  // Negative: not known yet.
+  struct Stats
+  {
+    double fps = -1;
+    double speed = -1;  // percent
+    int free_mb = -1;
+    double game_seconds = -1;
   };
 
   struct Input
@@ -70,9 +90,17 @@ public:
     ChangeClock,    // Clock(EditedClock()) has a new value
     TypeClock,      // ask for a new value of Clock(EditedClock())
     ResetDefaults,  // put every setting back and tell the menu the new values
+    OpenSettings,   // in a game: pause it
+    CloseSettings,  // in a game: let it go on
+    StopGame,
   };
 
   void SetGames(std::vector<Game> games, std::string games_dir);
+  // Shows the status panel of a running game instead of the menu, until LeaveGame().
+  void EnterGame(GameInfo game);
+  void LeaveGame();
+  void SetStats(const Stats& stats);
+  bool InGameSettings() const { return m_in_game && m_in_settings; }
   void SetChoice(int setting, int choice) { m_choices[setting] = choice; }
   int Choice(int setting) const { return m_choices[setting]; }
   int EditedSetting() const { return m_edited_setting; }
@@ -107,7 +135,12 @@ private:
   void Drag(int y);
   void ShowSettings(bool show);
   void ShowPage(int page);
-  void Back();
+  Action Back();
+  // The settings of the page that are on offer now: in a game, not all of them are.
+  std::vector<int> Rows(int page) const;
+  Action StepClock(int console, int delta);
+  Action TapGame(int x, int y);
+  void DrawGame();
   void MoveRow(int delta);
   Action Tap(int x, int y);
   Action Select(int row);
@@ -122,6 +155,11 @@ private:
   void Text(int x, int y, const std::string& text, int max_chars, std::uint32_t color = 0);
   void Gear(int cx, int cy);
   void ScrollBar(int top, int track, int first, int visible, int count);
+
+  bool m_in_game = false;
+  bool m_show_panel = true;  // otherwise the screen is black but for the switch
+  GameInfo m_game_info;
+  Stats m_stats;
 
   std::vector<Game> m_games;
   std::string m_games_dir;

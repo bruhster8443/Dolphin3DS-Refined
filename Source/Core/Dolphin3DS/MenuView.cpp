@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <utility>
 
@@ -45,6 +46,19 @@ constexpr int OPTION_PITCH = 40;
 constexpr int VISIBLE_OPTIONS = 4;
 constexpr int CLOCK_STEP = 5;
 
+// The status panel of a running game, the gear under it and the switch that hides them.
+constexpr int PANEL_X = 158;
+constexpr int PANEL_Y = 2;
+constexpr int PANEL_W = 160;
+constexpr int PANEL_H = 192;
+constexpr int PANEL_COLUMNS = 19;
+constexpr int GEAR_BOX_Y = 197;
+constexpr int GEAR_BOX_H = 39;
+constexpr int TOGGLE_X = 3;
+constexpr int TOGGLE_Y = 212;
+constexpr int TOGGLE_W = 55;
+constexpr int TOGGLE_H = 24;
+
 // A finger that moves further than this is scrolling, not tapping.
 constexpr int DRAG_DISTANCE = 8;
 
@@ -84,6 +98,7 @@ struct Option
   Kind kind = Kind::Switch;
   const char* const* choices = nullptr;  // for a selector
   int num_choices = 0;
+  bool live = false;  // can be changed while a game runs
 };
 struct Category
 {
@@ -100,8 +115,8 @@ constexpr Category PAGES[M::NUM_PAGES] = {
       {"JIT (compat.)", "Slower. Try if games crash", M::CPU_CORE, 1},
       {"Cached interpreter", "Much slower", M::CPU_CORE, 2},
       {"Interpreter", "Slowest", M::CPU_CORE, 3},
-      {"Virtual GC CPU clock", "", 0, 0, 0, Kind::Clock},
-      {"Virtual Wii CPU clock", "", 0, 0, 1, Kind::Clock},
+      {"Virtual GC CPU clock", "", 0, 0, 0, Kind::Clock, nullptr, 0, true},
+      {"Virtual Wii CPU clock", "", 0, 0, 1, Kind::Clock, nullptr, 0, true},
       {"Dual core: fastest", "Game may run ahead of video", M::DUAL_CORE, 0},
       {"Dual core: in step", "If a game hangs or flickers", M::DUAL_CORE, 1},
       {"Dual core: if stable", "Uses Dolphin's game list", M::DUAL_CORE, 2}}},
@@ -110,13 +125,14 @@ constexpr Category PAGES[M::NUM_PAGES] = {
      {{"3DS GPU", "Fastest", M::RENDERER, 0},
       {"3DS GPU (compat.)", "If something looks wrong", M::RENDERER, 1},
       {"Software video", "Very slow, for testing", M::RENDERER, 2},
-      {"Audio", "Game sound", M::AUDIO, TOGGLE},
+      {"Audio", "Game sound", M::AUDIO, TOGGLE, -1, Kind::Switch, nullptr, 0, true},
       {"Screen size", "Shape of the picture", M::SCREEN_SIZE, 0, -1, Kind::Selector,
-       SCREEN_CHOICES, 2}}},
+       SCREEN_CHOICES, 2, true}}},
     {"Emulator",
-     2,
+     3,
      {{"Frameskip", "Frames left undrawn", M::FRAMESKIP, 0, -1, Kind::Selector,
-       FRAMESKIP_CHOICES, 5},
+       FRAMESKIP_CHOICES, 5, true},
+      {"VI Skip", "Risky: games may freeze", M::VI_SKIP, TOGGLE},
       {"Reset to defaults", "Restores every setting", 0, 0, -1, Kind::Button}}},
     {"Controls", 0, {}},
 };
@@ -155,6 +171,44 @@ void MenuView::SetGames(std::vector<Game> games, std::string games_dir)
   m_dirty = true;
 }
 
+void MenuView::EnterGame(GameInfo game)
+{
+  m_game_info = std::move(game);
+  m_game_info.title = ToAscii(m_game_info.title);
+  m_game_info.game_id = ToAscii(m_game_info.game_id);
+  m_stats = {};
+  m_notice.clear();
+  m_in_game = true;
+  ShowSettings(false);
+  Resume();
+}
+
+void MenuView::LeaveGame()
+{
+  m_in_game = false;
+  ShowSettings(false);
+}
+
+void MenuView::SetStats(const Stats& stats)
+{
+  m_stats = stats;
+  if (!m_in_settings && m_show_panel)
+    m_dirty = true;
+}
+
+std::vector<int> MenuView::Rows(int page) const
+{
+  std::vector<int> rows;
+  for (int i = 0; i < PAGES[page].count; ++i)
+  {
+    const Option& option = PAGES[page].options[i];
+    const bool other_console = option.console >= 0 && option.console != (m_game_info.wii ? 1 : 0);
+    if (!m_in_game || (option.live && !other_console))
+      rows.push_back(i);
+  }
+  return rows;
+}
+
 void MenuView::SetClock(int console, int percent)
 {
   m_clocks[console] = std::clamp(percent, Settings::MIN_CPU_CLOCK, Settings::MAX_CPU_CLOCK);
@@ -183,13 +237,16 @@ void MenuView::ShowPage(int page)
   m_dirty = true;
 }
 
-// From a category to the list of them, and from there to the games.
-void MenuView::Back()
+// From a category to the list of them, and from there to the games, or back to the game.
+MenuView::Action MenuView::Back()
 {
-  if (m_page == PAGE_HOME)
-    ShowSettings(false);
-  else
+  if (m_page != PAGE_HOME)
+  {
     ShowPage(PAGE_HOME);
+    return Action::None;
+  }
+  ShowSettings(false);
+  return m_in_game ? Action::CloseSettings : Action::None;
 }
 
 void MenuView::MoveRow(int delta)
@@ -202,7 +259,8 @@ void MenuView::MoveRow(int delta)
     m_category = category;
     return;
   }
-  const int row = std::clamp(m_row + delta, 0, std::max(PAGES[m_page].count - 1, 0));
+  const int count = static_cast<int>(Rows(m_page).size());
+  const int row = std::clamp(m_row + delta, 0, std::max(count - 1, 0));
   if (row != m_row)
     m_dirty = true;
   m_row = row;
@@ -212,9 +270,9 @@ void MenuView::MoveRow(int delta)
 // Dragging scrolls the list on the screen, an entry at a time.
 void MenuView::Drag(int y)
 {
-  if (m_popup >= 0 || (m_in_settings && m_page == PAGE_HOME))
+  if (m_popup >= 0 || (m_in_settings && m_page == PAGE_HOME) || (m_in_game && !m_in_settings))
     return;
-  const int count = m_in_settings ? PAGES[m_page].count : static_cast<int>(m_games.size());
+  const int count = static_cast<int>(m_in_settings ? Rows(m_page).size() : m_games.size());
   const int visible = m_in_settings ? VISIBLE_OPTIONS : VISIBLE_GAMES;
   const int pitch = m_in_settings ? OPTION_PITCH : ROW_PITCH;
   int& first = m_in_settings ? m_first_row : m_first;
@@ -249,14 +307,15 @@ void MenuView::ScrollToCursor()
 
 MenuView::Action MenuView::Select(int row)
 {
-  const Option& option = PAGES[m_page].options[row];
+  const Option& option = PAGES[m_page].options[Rows(m_page)[row]];
   m_row = row;
   m_dirty = true;
   switch (option.kind)
   {
   case Kind::Clock:
     m_edited_clock = option.console;
-    return Action::TypeClock;
+    // The keyboard can't be brought up over a running game.
+    return m_in_game ? Action::None : Action::TypeClock;
   case Kind::Selector:
     m_popup = row;
     m_popup_row = std::clamp(m_choices[option.setting], 0, option.num_choices - 1);
@@ -279,9 +338,17 @@ MenuView::Action MenuView::SetSelected(int setting, int value)
   return Action::ChangeSetting;
 }
 
+MenuView::Action MenuView::StepClock(int console, int delta)
+{
+  m_edited_clock = console;
+  const int old_clock = m_clocks[console];
+  SetClock(console, old_clock + delta);
+  return m_clocks[console] != old_clock ? Action::ChangeClock : Action::None;
+}
+
 MenuView::Action MenuView::Pick(int choice)
 {
-  const int setting = PAGES[m_page].options[m_popup].setting;
+  const int setting = PAGES[m_page].options[Rows(m_page)[m_popup]].setting;
   ClosePopup();
   return SetSelected(setting, choice);
 }
@@ -295,7 +362,7 @@ void MenuView::ClosePopup()
 // A tap on a choice takes it, one outside the list closes it.
 MenuView::Action MenuView::TapPopup(int x, int y)
 {
-  const int count = PAGES[m_page].options[m_popup].num_choices;
+  const int count = PAGES[m_page].options[Rows(m_page)[m_popup]].num_choices;
   const int top = (HEIGHT - PopupHeight(count)) / 2;
   if (InButton(x, y) || x < POPUP_X || x >= POPUP_X + POPUP_W || y < top ||
       y >= top + PopupHeight(count))
@@ -309,17 +376,33 @@ MenuView::Action MenuView::TapPopup(int x, int y)
   return Pick((y - first) / CHOICE_PITCH);
 }
 
+MenuView::Action MenuView::TapGame(int x, int y)
+{
+  if (x < 140 && y >= TOGGLE_Y - 6)
+  {
+    m_show_panel = !m_show_panel;
+    m_dirty = true;
+  }
+  else if (m_show_panel && x >= PANEL_X && y >= GEAR_BOX_Y)
+  {
+    ShowSettings(true);
+    return Action::OpenSettings;
+  }
+  return Action::None;
+}
+
 MenuView::Action MenuView::Tap(int x, int y)
 {
   if (m_popup >= 0)
     return TapPopup(x, y);
+  if (m_in_game && !m_in_settings)
+    return TapGame(x, y);
 
   if (InButton(x, y))
   {
     if (m_in_settings)
-      Back();
-    else
-      ShowSettings(true);
+      return Back();
+    ShowSettings(true);
     return Action::None;
   }
 
@@ -341,8 +424,17 @@ MenuView::Action MenuView::Tap(int x, int y)
       return Action::None;
     const int slot = (y - OPTION_Y) / OPTION_PITCH;
     const int row = m_first_row + slot;
-    if (slot >= VISIBLE_OPTIONS || row >= PAGES[m_page].count)
+    const std::vector<int> rows = Rows(m_page);
+    if (slot >= VISIBLE_OPTIONS || row >= static_cast<int>(rows.size()))
       return Action::None;
+    const Option& option = PAGES[m_page].options[rows[row]];
+    // In a game, the two halves of a clock's value lower and raise it.
+    if (m_in_game && option.kind == Kind::Clock && x >= 216)
+    {
+      m_row = row;
+      m_dirty = true;
+      return StepClock(option.console, x < 260 ? -CLOCK_STEP : CLOCK_STEP);
+    }
     return Select(row);
   }
 
@@ -402,10 +494,14 @@ MenuView::Action MenuView::Update(const Input& input)
     SetNotice({});
   }
 
+  if (m_in_game && !m_in_settings)
+    return input.open_settings ? Action::StopGame : Action::None;
+
   if (input.open_settings)
   {
-    ShowSettings(!m_in_settings);
-    return Action::None;
+    const bool show = !m_in_settings;
+    ShowSettings(show);
+    return m_in_game && !show ? Action::CloseSettings : Action::None;
   }
 
   if (m_popup >= 0)
@@ -415,7 +511,7 @@ MenuView::Action MenuView::Update(const Input& input)
       ClosePopup();
       return Action::None;
     }
-    const int count = PAGES[m_page].options[m_popup].num_choices;
+    const int count = PAGES[m_page].options[Rows(m_page)[m_popup]].num_choices;
     const int row =
         std::clamp(m_popup_row + (input.down ? 1 : 0) - (input.up ? 1 : 0), 0, count - 1);
     if (row != m_popup_row)
@@ -427,10 +523,7 @@ MenuView::Action MenuView::Update(const Input& input)
   if (m_in_settings)
   {
     if (input.back)
-    {
-      Back();
-      return Action::None;
-    }
+      return Back();
     MoveRow((input.down ? 1 : 0) - (input.up ? 1 : 0));
     if (m_page == PAGE_HOME)
     {
@@ -438,19 +531,18 @@ MenuView::Action MenuView::Update(const Input& input)
         ShowPage(m_category);
       return Action::None;
     }
-    if (PAGES[m_page].count == 0)
+    const std::vector<int> rows = Rows(m_page);
+    if (rows.empty())
       return Action::None;
 
-    const int console = PAGES[m_page].options[m_row].console;
+    const int console = PAGES[m_page].options[rows[m_row]].console;
     if (console >= 0)
       m_edited_clock = console;
     if (input.accept)
       return Select(m_row);
     if (console < 0 || !(input.left || input.right))
       return Action::None;
-    const int old_clock = m_clocks[console];
-    SetClock(console, old_clock + (input.right ? CLOCK_STEP : -CLOCK_STEP));
-    return m_clocks[console] != old_clock ? Action::ChangeClock : Action::None;
+    return StepClock(console, input.right ? CLOCK_STEP : -CLOCK_STEP);
   }
 
   if (input.up)
@@ -531,9 +623,69 @@ void MenuView::ScrollBar(int top, int track, int first, int visible, int count)
   Fill(317, top + (track - height) * first / (count - visible), 2, height, BLACK);
 }
 
+void MenuView::DrawGame()
+{
+  if (!m_show_panel)
+    Fill(0, 0, WIDTH, HEIGHT, BLACK);
+
+  // The switch: its knob is on the right while the panel shows.
+  Box(TOGGLE_X, TOGGLE_Y, TOGGLE_W, TOGGLE_H, SWITCH_OFF);
+  Box(m_show_panel ? TOGGLE_X + TOGGLE_W - 22 : TOGGLE_X + 2, TOGGLE_Y + 2, 20, 20, WHITE);
+  Text(TOGGLE_X + TOGGLE_W + 6, TOGGLE_Y + 8, "UI Toggle", 9, m_show_panel ? BLACK : WHITE);
+  if (!m_show_panel)
+    return;
+
+  Box(PANEL_X, PANEL_Y, PANEL_W, PANEL_H, PANEL);
+  const auto line = [this](int y, const std::string& text) {
+    Text(PANEL_X + 4, y, text, PANEL_COLUMNS);
+  };
+  const auto number = [](const char* format, double value) {
+    char buffer[32] = "--";
+    if (value >= 0)
+      std::snprintf(buffer, sizeof(buffer), format, value);
+    return std::string(buffer);
+  };
+  line(11, "FPS: " + number("%.1f", m_stats.fps));
+  line(38, "Speed: " + number("%.1f", m_stats.speed) + "%");
+  line(65, "Free Memory: " + number("%.0f", m_stats.free_mb) + " MB");
+
+  std::string time = "--";
+  if (m_stats.game_seconds >= 0)
+  {
+    const unsigned tenths = static_cast<unsigned>(m_stats.game_seconds * 10);
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%u:%02u:%u", tenths / 600, tenths / 10 % 60,
+                  tenths % 10);
+    time = buffer;
+  }
+  line(92, "Game Time: " + time);
+
+  // A long title takes a second line.
+  std::string title = m_game_info.title;
+  if (title.size() > PANEL_COLUMNS)
+  {
+    std::size_t split = title.rfind(' ', PANEL_COLUMNS);
+    if (split == std::string::npos || split == 0)
+      split = PANEL_COLUMNS;
+    line(113, title.substr(0, split));
+    title.erase(0, split);
+    title.erase(0, title.find_first_not_of(' '));
+    line(124, title);
+  }
+  else
+  {
+    line(118, title);
+  }
+  line(145, m_game_info.console);
+  line(172, m_game_info.game_id.empty() ? "No game ID" : m_game_info.game_id);
+
+  Box(PANEL_X, GEAR_BOX_Y, PANEL_W, GEAR_BOX_H, PANEL);
+  Gear(PANEL_X + PANEL_W / 2, GEAR_BOX_Y + GEAR_BOX_H / 2);
+}
+
 void MenuView::DrawPopup()
 {
-  const Option& option = PAGES[m_page].options[m_popup];
+  const Option& option = PAGES[m_page].options[Rows(m_page)[m_popup]];
   const int height = PopupHeight(option.num_choices);
   const int top = (HEIGHT - height) / 2;
   Box(POPUP_X, top, POPUP_W, height, WHITE);
@@ -556,7 +708,11 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
   m_font = font;
   Fill(0, 0, WIDTH, HEIGHT, BACKGROUND);
 
-  if (m_in_settings)
+  if (m_in_game && !m_in_settings)
+  {
+    DrawGame();
+  }
+  else if (m_in_settings)
   {
     bool on_clock = false;
     if (m_page == PAGE_HOME)
@@ -576,10 +732,12 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
       const Category& page = PAGES[m_page];
       const std::string title = page.name;
       Text(WIDTH / 2 - 4 * static_cast<int>(title.size()), 12, title, 35);
-      for (int slot = 0; slot < VISIBLE_OPTIONS && m_first_row + slot < page.count; ++slot)
+      const std::vector<int> rows = Rows(m_page);
+      const int count = static_cast<int>(rows.size());
+      for (int slot = 0; slot < VISIBLE_OPTIONS && m_first_row + slot < count; ++slot)
       {
         const int i = m_first_row + slot;
-        const Option& option = page.options[i];
+        const Option& option = page.options[rows[i]];
         const int y = OPTION_Y + slot * OPTION_PITCH;
         if (i == m_row)
           Fill(ROW_X - 4, y - 3, ROW_W + 8, OPTION_H + 6, CURSOR);
@@ -603,8 +761,18 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
           const int percent = m_clocks[option.console];
           description = percent == 100 ? "Normal speed" : "Underclocked";
           const std::string value = std::to_string(percent) + "%";
-          Box(248, y + 6, 56, 20, WHITE);
-          Text(276 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
+          if (m_in_game)
+          {
+            Box(216, y + 6, 88, 20, WHITE);
+            Text(222, y + 12, "<", 1);
+            Text(290, y + 12, ">", 1);
+            Text(260 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
+          }
+          else
+          {
+            Box(248, y + 6, 56, 20, WHITE);
+            Text(276 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
+          }
         }
         else
         {
@@ -613,11 +781,12 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
           Box(260, y + 8, 40, 16, on ? SWITCH_ON : SWITCH_OFF);
           Box(on ? 285 : 261, y + 9, 14, 14, WHITE);
         }
-        Text(ROW_X + 7, y + 19, description, option.kind == Kind::Selector ? 25 : 29, 0x444444);
+        Text(ROW_X + 7, y + 19, description, option.kind == Kind::Selector || (m_in_game && option.kind == Kind::Clock) ? 25 : 29,
+             0x444444);
       }
       ScrollBar(OPTION_Y, VISIBLE_OPTIONS * OPTION_PITCH - (OPTION_PITCH - OPTION_H), m_first_row,
-                VISIBLE_OPTIONS, page.count);
-      on_clock = page.count > 0 && page.options[m_row].kind == Kind::Clock;
+                VISIBLE_OPTIONS, count);
+      on_clock = count > 0 && page.options[rows[m_row]].kind == Kind::Clock;
     }
 
     const char* controls = "A: Select    B: Back";
@@ -626,14 +795,14 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
     else if (m_page == PAGE_CONTROLS)
       controls = "B: Back";
     else if (on_clock)
-      controls = "A: Type value  B: Back";
+      controls = m_in_game ? "B: Back" : "A: Type value  B: Back";
     if (m_popup >= 0)
       controls = "A: Select    B: Close";
     Text(12, 210, controls, 32);
     if (!m_notice.empty())
       Text(12, 224, m_notice, 33);
     else
-      Text(12, 224, on_clock ? "Left/Right: 5%" : "SELECT: Games", 32);
+      Text(12, 224, on_clock ? "Left/Right: 5%" : m_in_game ? "SELECT: Resume" : "SELECT: Games", 32);
     Box(BUTTON_X - BUTTON_R, BUTTON_Y - BUTTON_R, 2 * BUTTON_R, 2 * BUTTON_R, PANEL);
     Text(BUTTON_X - 8, BUTTON_Y - 4, "<-", 2);
     if (m_popup >= 0)

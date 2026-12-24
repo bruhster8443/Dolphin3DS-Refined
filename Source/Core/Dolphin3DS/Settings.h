@@ -84,6 +84,10 @@ void SetStretched(bool stretched);
 // Call before booting a game.
 void ApplyScreenSize();
 
+// Dolphin's VI Skip hack: no video interrupts while the emulation is behind.
+bool GetVISkip();
+void SetVISkip(bool on);
+
 // Puts everything in the settings menu back. The controls stay.
 void ResetToDefaults();
 

@@ -28,6 +28,15 @@ public:
     std::string game_id;   // may be empty
   };
 
+  // "GameCube - USA" and the like, from the platform of the game list and the region.
+  static std::string ConsoleLine(const std::string& platform, const std::string& region);
+  // Gives the memory back until the next Draw(), which shows the game without art.
+  void Release()
+  {
+    m_art = {};
+    m_pixels = {};
+  }
+
   // Shows this game, without art until SetArt(). Pass an empty title when there is none.
   void SetGame(Game game);
   // rgba: width * height pixels, four bytes each. Scaled to fit, keeping its shape.
