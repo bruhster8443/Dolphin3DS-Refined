@@ -3,6 +3,7 @@
 
 #include "Core/PowerPC/JitArm11/Arm11Emitter.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 
@@ -12,9 +13,10 @@ namespace Arm11Gen
 {
 bool Operand2::TryImm(u32 value, Operand2* out)
 {
-  for (u32 rotation = 0; rotation < 16; ++rotation)
+  // value == imm8 rotated right by 2 * rotation. The first few may have bits of both of its ends.
+  const u32 first_rotations = (value >> 26) != 0 ? 4 : 1;
+  for (u32 rotation = 0; rotation < first_rotations; ++rotation)
   {
-    // value == imm8 rotated right by 2 * rotation
     const u32 imm8 = std::rotl(value, static_cast<int>(rotation * 2));
     if (imm8 < 0x100)
     {
@@ -22,7 +24,12 @@ bool Operand2::TryImm(u32 value, Operand2* out)
       return true;
     }
   }
-  return false;
+  const u32 shift = std::countr_zero(value) & ~1U;
+  const u32 imm8 = value >> shift;
+  if (shift == 0 || imm8 >= 0x100)
+    return false;
+  out->bits = (1U << 25) | ((16 - shift / 2) << 8) | imm8;
+  return true;
 }
 
 Operand2 Operand2::Imm(u32 value)
@@ -133,23 +140,30 @@ void Arm11Emitter::PLD(Reg rn, s32 offset)
   Write32(0xF550F000 | (offset >= 0 ? (1U << 23) : 0) | (static_cast<u32>(rn) << 16) | magnitude);
 }
 
-void Arm11Emitter::MemW(bool load, bool byte, Reg rt, Reg rn, s32 offset, Cond cond, bool writeback)
+// The P and W bits.
+static u32 GetIndexingBits(Indexing indexing)
+{
+  return (indexing != Indexing::Post ? 1U << 24 : 0) | (indexing == Indexing::Pre ? 1U << 21 : 0);
+}
+
+void Arm11Emitter::MemW(bool load, bool byte, Reg rt, Reg rn, s32 offset, Cond cond,
+                        Indexing indexing)
 {
   const u32 magnitude = offset < 0 ? static_cast<u32>(-offset) : static_cast<u32>(offset);
   ASSERT_MSG(DYNA_REC, magnitude < 4096, "Arm11Emitter: offset {} out of range", offset);
-  ASSERT(!writeback || rt != rn);
-  Write32(Cc(cond) | 0x05000000 | (offset >= 0 ? (1U << 23) : 0) | (byte ? (1U << 22) : 0) |
-          (writeback ? (1U << 21) : 0) | (load ? (1U << 20) : 0) | (static_cast<u32>(rn) << 16) |
+  ASSERT(indexing == Indexing::Offset || rt != rn);
+  Write32(Cc(cond) | 0x04000000 | GetIndexingBits(indexing) | (offset >= 0 ? (1U << 23) : 0) |
+          (byte ? (1U << 22) : 0) | (load ? (1U << 20) : 0) | (static_cast<u32>(rn) << 16) |
           (static_cast<u32>(rt) << 12) | (magnitude & 0xFFF));
 }
 
 void Arm11Emitter::MemH(bool load, u32 sh_bits, Reg rt, Reg rn, s32 offset, Cond cond,
-                        bool writeback)
+                        Indexing indexing)
 {
   const u32 magnitude = offset < 0 ? static_cast<u32>(-offset) : static_cast<u32>(offset);
   ASSERT_MSG(DYNA_REC, magnitude < 256, "Arm11Emitter: offset {} out of range", offset);
-  ASSERT(!writeback || rt != rn);
-  Write32(Cc(cond) | 0x01400000 | (offset >= 0 ? (1U << 23) : 0) | (writeback ? (1U << 21) : 0) |
+  ASSERT(indexing == Indexing::Offset || rt != rn);
+  Write32(Cc(cond) | 0x00400000 | GetIndexingBits(indexing) | (offset >= 0 ? (1U << 23) : 0) |
           (load ? (1U << 20) : 0) | (static_cast<u32>(rn) << 16) | (static_cast<u32>(rt) << 12) |
           ((magnitude >> 4) << 8) | (sh_bits << 4) | (magnitude & 0xF));
 }
@@ -165,12 +179,6 @@ void Arm11Emitter::MemHReg(bool load, u32 sh_bits, Reg rt, Reg rn, Reg rm, Cond 
 {
   Write32(Cc(cond) | 0x01800000 | (load ? (1U << 20) : 0) | (static_cast<u32>(rn) << 16) |
           (static_cast<u32>(rt) << 12) | (sh_bits << 4) | rm);
-}
-
-void Arm11Emitter::MemPost(u32 base, Reg rt, Reg rn, u32 offset)
-{
-  ASSERT(offset < 16 && rt != rn);
-  Write32(base | (static_cast<u32>(rn) << 16) | (static_cast<u32>(rt) << 12) | offset);
 }
 
 FixupBranch Arm11Emitter::B(Cond cond)
@@ -237,18 +245,39 @@ void Arm11Emitter::QuickCall(const void* function)
   }
 }
 
-// The 8-bit chunks (at even bit positions) that make up value, lowest first.
+// The 8-bit chunks (at even bit positions) that make up value: as few as possible.
 static int SplitImmediates(u32 value, u32 chunks[4])
 {
-  int count = 0;
-  while (value != 0)
+  if (value == 0)
+    return 0;
+  // A chunk may have bits of both ends of the word: 0x80001234 only takes two if one of them is
+  // 0x80000034. So this tries all bits as the first ones if there are any at both ends.
+  const bool may_wrap = (value >> 26) != 0 && (value & 0x3F) != 0;
+  Operand2 op2;
+  const int least = Operand2::TryImm(value, &op2) ? 1 : 2;
+  int best_count = 5;
+  for (int start = std::countr_zero(value) & ~1; start < 32; start += 2)
   {
-    const int shift = std::countr_zero(value) & ~1;
-    const u32 chunk = value & (shift <= 24 ? (0xFFU << shift) : std::rotl(0xFFU, shift));
-    chunks[count++] = chunk;
-    value &= ~chunk;
+    u32 rest = std::rotr(value, start);
+    if ((rest & 3) == 0)
+      continue;
+    u32 parts[4];
+    int count = 0;
+    while (rest != 0)
+    {
+      const u32 part = rest & (0xFFU << (std::countr_zero(rest) & ~1));
+      parts[count++] = std::rotl(part, start);
+      rest &= ~part;
+    }
+    if (count < best_count)
+    {
+      best_count = count;
+      std::copy_n(parts, count, chunks);
+    }
+    if (!may_wrap || best_count == least)
+      break;
   }
-  return count;
+  return best_count;
 }
 
 bool Arm11Emitter::IsOneInstruction(u32 value)
@@ -274,7 +303,7 @@ void Arm11Emitter::MOVI2R(Reg rd, u32 value, Cond cond)
   u32 chunks[4];
   u32 inverted_chunks[4];
   const int count = SplitImmediates(value, chunks);
-  const int inverted_count = SplitImmediates(~value, inverted_chunks);
+  const int inverted_count = count == 2 ? count : SplitImmediates(~value, inverted_chunks);
   if (inverted_count < count)
   {
     MVN(rd, Operand2::Imm(inverted_chunks[0]), cond);
@@ -316,6 +345,30 @@ void Arm11Emitter::ADDI2R(Reg rd, Reg rn, u32 value, Reg scratch)
     ASSERT(scratch != rn);
     MOVI2R(scratch, value);
     ADD(rd, rn, Op(scratch));
+  }
+}
+
+void Arm11Emitter::ADDI2R(Reg rd, Reg rn, u32 value)
+{
+  if (value == 0)
+  {
+    if (rd != rn)
+      MOV(rd, Op(rn));
+    return;
+  }
+  u32 chunks[4];
+  u32 negative_chunks[4];
+  const int count = SplitImmediates(value, chunks);
+  const int negative_count = count == 1 ? count : SplitImmediates(0U - value, negative_chunks);
+  if (count <= negative_count)
+  {
+    for (int i = 0; i < count; ++i)
+      ADD(rd, i == 0 ? rn : rd, Operand2::Imm(chunks[i]));
+  }
+  else
+  {
+    for (int i = 0; i < negative_count; ++i)
+      SUB(rd, i == 0 ? rn : rd, Operand2::Imm(negative_chunks[i]));
   }
 }
 

@@ -6,13 +6,15 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <optional>
+#include <span>
 #include <unordered_set>
 #include <vector>
 
 #include "Common/BitSet.h"
 #include "Common/CommonTypes.h"
-#include "Common/RangeSet.h"
+#include "Common/FlatRangeSet.h"
 #include "Common/SmallVector.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PPCTables.h"
@@ -78,6 +80,7 @@ struct CodeOp  // 16B
   bool skipLRStack = false;
   bool skip = false;  // followed BL-s for example
   u8 skipCount = 0;   // for Skip and SkipElse: how many instructions there are before the target
+  bool turnsInterruptsOff = false;  // for an mtmsr that doesn't end the block
   BitSet8 crWillBeRead;
   BitSet8 crWillBeWritten;
   BitSet8 crDiscardable;
@@ -149,6 +152,9 @@ struct CodeBlock
   // Did we have a memory_exception?
   bool m_memory_exception = false;
 
+  // From AnalyzeUsualPath: does a busy wait loop start where the block ends?
+  bool m_leads_to_busy_wait = false;
+
   // Which GQRs this block uses, if any.
   BitSet8 m_gqr_used;
 
@@ -159,7 +165,7 @@ struct CodeBlock
   BitSet32 m_gpr_inputs;
 
   // Which memory locations are occupied by this block.
-  Common::RangeSet<u32> m_physical_addresses;
+  Common::FlatRangeSet<u32> m_physical_addresses;
 };
 
 // Reads the instructions that are looked at to compile a block, a cache line at a time: compiling
@@ -216,6 +222,7 @@ public:
   // Whether LR may have something other than a return address.
   bool IsLost() const { return m_is_lost; }
   void SetLost() { m_is_lost = true; }
+  bool operator==(const ReturnTracker&) const = default;
   // How many of the functions that were called haven't returned yet.
   std::size_t GetDepth() const { return m_count; }
 
@@ -227,6 +234,26 @@ private:
   bool m_is_lost = false;
   // GPRs that have a return address: at first r0, which functions use for theirs.
   u32 m_saved_addresses = 1;
+};
+
+// Games switch interrupts off and back on all the time. For JITs that don't end a block there:
+// finds the mtmsr instructions that only do that. What they write is a copy of the MSR from the
+// same block in which nothing but the EE bit may have changed.
+class InterruptSwitchFinder
+{
+public:
+  bool IsSwitch(UGeckoInstruction inst) const;
+  // Of these: whether it turns interrupts off for sure.
+  bool TurnsOff(UGeckoInstruction inst) const { return ((m_off >> inst.RS) & 1) != 0; }
+  // Any instruction, with the GPRs it writes.
+  void Update(UGeckoInstruction inst, u32 written_gprs);
+  // The program may also have come here another way.
+  void Join(const InterruptSwitchFinder& other);
+
+private:
+  // GPRs with a copy of the MSR, and those of them in which EE is 0.
+  u32 m_copies = 0;
+  u32 m_off = 0;
 };
 
 class PPCAnalyzer
@@ -306,11 +333,18 @@ public:
     // Whether functions that get their return address back from the stack are expected to return to
     // where they were called from.
     bool trusts_returns;
+    // Whether the block goes on after an mtmsr that only switches interrupts on or off.
+    bool passes_interrupt_switches;
   };
   u32 AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buffer,
                        const PathRules& rules) const;
+  // Whether this is the loop of the SDK's functions for a range of memory, and nothing else:
+  //   dcbf 0, rB (or dcbst or dcbi); addi rB, rB, 32; bdnz
+  static bool IsCacheLoop(std::span<const CodeOp> code);
   // For the rest of the block's compilation.
   PowerPC::TryReadInstResult ReadInstruction(u32 address) const { return m_reader.Read(address); }
+  // Has to be called before ReadInstruction if the emulated CPU has run since the last analysis.
+  void ForgetInstructions() const { m_reader.Clear(); }
 
 private:
   enum class ReorderType
@@ -330,6 +364,11 @@ private:
   void AddInstruction(CodeBlock* block, CodeOp* op, u32 address, UGeckoInstruction inst) const;
   void FinishBlock(CodeBlock* block, CodeOp* code, u32 instructions) const;
   bool IsBusyWaitLoop(CodeBlock* block, CodeOp* code, size_t instructions) const;
+  // Whether these instructions, which lead from the start of a block back to it, are a busy wait
+  // loop that starts at another one of them. (That's so if the block starts after a call within the
+  // loop: what the call returned is still used, but the next round loads it again.) call_of: which
+  // of the block's calls each instruction belongs to.
+  std::optional<u32> FindStartOfBusyWait(CodeOp* code, std::span<const u8> call_of) const;
   bool IsShortFunction(u32 address) const;
 
   // The usual path from an address, before a block is made of it.
@@ -343,11 +382,14 @@ private:
     };
     End end = End::Leaves;
     u32 instructions = 0;
+    // About how often the program goes this way before it leaves it once.
+    u32 in_a_row = std::numeric_limits<u32>::max();
   };
   UsualPath FindUsualPath(u32 start, u32 max_instructions, const PathRules& rules,
                           std::size_t max_depth) const;
   std::optional<u32> GetCallLength(u32 function, u32 caller, u32 max_instructions,
                                    const PathRules& rules, std::size_t max_depth) const;
+  static u32 GetRoundsPerBlock(const UsualPath& path);
 
   // How long the usual path may be, and functions along it that are called from elsewhere, too.
   static constexpr u32 MAX_USUAL_PATH = 128;
@@ -370,8 +412,12 @@ private:
   {
     u8 count = 0;
     u8 else_count = 0;
+
+    // Whether the block goes on after it. If the branch hardly ever leads elsewhere, leaving out
+    // more than a few instructions that never run is worth an exit.
+    bool IsPartOfPath(bool is_sure, bool is_taken) const;
   };
-  ShortSkip FindShortSkip(const CodeOp& branch, u32 block_start) const;
+  ShortSkip FindShortSkip(UGeckoInstruction inst, u32 address, u32 block_start) const;
   bool CanBeInLoop(u32 start) const;
   LoopPath FindLoopPath(u32 start) const;
 

@@ -551,6 +551,8 @@ add_library(core
   PowerPC/GDBStub.h
   PowerPC/BadAccessLog.cpp
   PowerPC/BadAccessLog.h
+  PowerPC/ExceptionHistory.cpp
+  PowerPC/ExceptionHistory.h
   PowerPC/MMU.cpp
   PowerPC/MMU.h
   PowerPC/PowerPC.cpp
@@ -683,20 +685,42 @@ elseif(_M_ARM_64)
   )
 elseif(NINTENDO_3DS)
   target_sources(core PRIVATE
+    PowerPC/DrawCode/CallRecord.cpp
+    PowerPC/DrawCode/CallRecord.h
+    PowerPC/DrawCode/CommandReader.cpp
+    PowerPC/DrawCode/CommandReader.h
+    PowerPC/DrawCode/DrawFunctions.cpp
+    PowerPC/DrawCode/DrawFunctions.h
+    PowerPC/DrawCode/FrameRecorder.cpp
+    PowerPC/DrawCode/FrameRecorder.h
+    PowerPC/DrawCode/FrameRecorder_Plain.cpp
+    PowerPC/DrawCode/GameKnowledge.cpp
+    PowerPC/DrawCode/GameKnowledge.h
+    PowerPC/DrawCode/RecordDump.cpp
+    PowerPC/DrawCode/Skipper.cpp
+    PowerPC/DrawCode/Skipper.h
     PowerPC/JitArm11/Arm11Emitter.cpp
     PowerPC/JitArm11/Arm11Emitter.h
     PowerPC/JitArm11/Arm11Scheduler.cpp
     PowerPC/JitArm11/Arm11Scheduler.h
+    PowerPC/JitArm11/CallTree.cpp
+    PowerPC/JitArm11/CallTree.h
     PowerPC/JitArm11/JitArm11.cpp
     PowerPC/JitArm11/JitArm11.h
     PowerPC/JitArm11/JitArm11_AccessExits.cpp
     PowerPC/JitArm11/JitArm11_Analysis.cpp
     PowerPC/JitArm11/JitArm11_Branch.cpp
+    PowerPC/JitArm11/JitArm11_CodeFile.cpp
+    PowerPC/JitArm11/JitArm11_DrawCode.cpp
     PowerPC/JitArm11/JitArm11_FloatingPoint.cpp
     PowerPC/JitArm11/JitArm11_FPRCache.cpp
+    PowerPC/JitArm11/JitArm11_GameState.cpp
     PowerPC/JitArm11/JitArm11_Integer.cpp
+    PowerPC/JitArm11/JitArm11_KeptBlocks.cpp
+    PowerPC/JitArm11/JitArm11_LastSteps.cpp
     PowerPC/JitArm11/JitArm11_LoadStore.cpp
     PowerPC/JitArm11/JitArm11_LoadStoreFloating.cpp
+    PowerPC/JitArm11/JitArm11_Loops.cpp
     PowerPC/JitArm11/JitArm11_Prefetch.cpp
     PowerPC/JitArm11/JitArm11_Profile.cpp
     PowerPC/JitArm11/JitArm11_RegCache.cpp
@@ -705,6 +729,7 @@ elseif(NINTENDO_3DS)
     PowerPC/JitArm11/JitArm11Memory.cpp
     PowerPC/JitArm11/JitArm11Memory.h
     PowerPC/JitArm11/JitArm11Offsets.h
+    PowerPC/JitArm11/SampleClock.h
   )
 endif()
 

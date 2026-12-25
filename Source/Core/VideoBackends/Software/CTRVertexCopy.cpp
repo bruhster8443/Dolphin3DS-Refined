@@ -177,11 +177,11 @@ void CopyGenerator::EmitLoad(Reg reg, const Place& place, u32 offset, u32 size)
       ASSERT(distance == 0);
       m_source_moved = true;
       if (size == 4)
-        LDR_Pre(reg, SRC, m_format.stride);
+        LDR(reg, SRC, m_format.stride, Indexing::Pre);
       else if (size == 2)
-        LDRH_Pre(reg, SRC, m_format.stride);
+        LDRH(reg, SRC, m_format.stride, Indexing::Pre);
       else
-        LDRB_Pre(reg, SRC, m_format.stride);
+        LDRB(reg, SRC, m_format.stride, Indexing::Pre);
       return;
     }
   }
@@ -199,7 +199,7 @@ void CopyGenerator::EmitStore(Reg reg, u32 offset)
   {
     ASSERT(offset == 0);
     m_out_moved = true;
-    STR_Pre(reg, OUT, m_format.out_stride);
+    STR(reg, OUT, m_format.out_stride, Indexing::Pre);
     return;
   }
   STR(reg, OUT, static_cast<s32>(offset));
@@ -420,10 +420,14 @@ void CopyGenerator::EmitAttribute(const CopiedAttribute& attribute, size_t numbe
   {
   case CopyType::Word:
   case CopyType::OpaqueWord:
+  case CopyType::WordWithOne:
   {
     const Reg value = EmitLoadWord(attribute, number);
-    if (attribute.type == CopyType::OpaqueWord)
-      ORR(value, value, Operand2::Imm(0xFF000000));
+    if (attribute.type == CopyType::WordWithOne)
+      BIC(value, value, Operand2::Imm(0xFF000000));
+    if (attribute.type != CopyType::Word)
+      ORR(value, value,
+          Operand2::Imm(attribute.type == CopyType::OpaqueWord ? 0xFF000000 : 1 << 24));
     EmitStore(value, attribute.out_offset);
     Free(value);
     break;
@@ -508,7 +512,9 @@ const void* GetCopyCode(const VertexCopyFormat& format)
   if (end)
   {
     const std::span<u32> words(reinterpret_cast<u32*>(code), reinterpret_cast<const u32*>(end));
-    Scheduler scheduler(OUT);
+    // (It has enough registers that none has to be used for something else right away.)
+    constexpr u32 NO_REGISTERS = 0;
+    Scheduler scheduler(OUT, NO_REGISTERS);
     scheduler.Run(words, words.size(), {});
     Common::CTR::FlushCode(code, end);
     // Functions start where a line of the instruction cache does.

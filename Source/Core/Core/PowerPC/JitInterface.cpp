@@ -266,7 +266,7 @@ void JitInterface::ClearCache(const Core::CPUThreadGuard&)
 void JitInterface::ClearSafe()
 {
   if (m_jit)
-    m_jit->GetBlockCache()->Clear();
+    m_jit->ClearSafe();
 }
 
 void JitInterface::EraseSingleBlock(const JitBlock& block)
@@ -279,6 +279,13 @@ std::vector<JitBase::MemoryStats> JitInterface::GetMemoryStats() const
 {
   if (m_jit)
     return m_jit->GetMemoryStats();
+  return {};
+}
+
+std::string JitInterface::DescribeLastSteps() const
+{
+  if (m_jit)
+    return m_jit->DescribeLastSteps();
   return {};
 }
 

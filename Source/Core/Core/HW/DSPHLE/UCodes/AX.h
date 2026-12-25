@@ -80,6 +80,7 @@ public:
   void Initialize() override;
   void HandleMail(u32 mail) override;
   void Update() override;
+  bool NeedsUpdates() const override { return HasToSendResumeMail(); }
   void DoState(PointerWrap& p) override;
 
 protected:
@@ -108,6 +109,9 @@ protected:
   std::array<s16, 0x800> m_coeffs{};
 
   u16 m_compressor_pos = 0;
+
+  // How often the game sends a command list, in microseconds.
+  int m_frame_time = 5000;
 
   std::unique_ptr<Accelerator> m_accelerator;
 

@@ -21,9 +21,12 @@ enum class Event : u32
   WaitForGpu,   // the FrameSkip::CpuWait
   WaitForDisc,  // the game can't do anything else until a read is done
   GoOn,         // the end of either wait; 1 if because of an interrupt from the busy GPU
+  NoWait,       // the game goes on in the middle of a frame although the GPU is busy
   FinishEarly,  // the game is about to hear that the GPU is done with a frame, though it isn't yet
-  Finish,       // interrupt: the GPU is done with a frame
-  Token,        // the GPU has got to the game's mark with this number; 1 if with an interrupt
+  TokenEarly,   // or that it has got to the mark with this number
+  BreakpointEarly,  // or that it has stopped at this address in the FIFO
+  Finish,           // interrupt: the GPU is done with a frame
+  Token,            // the GPU has got to the game's mark with this number; 1 if with an interrupt
   FifoControl,  // the game sets the command processor's control register; the breakpoint's address
   FifoInterrupt,  // the command processor's interrupt changes: 1 on, 0 off
   Field,          // the TV starts with a field; the address of its picture

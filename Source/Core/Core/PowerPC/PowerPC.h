@@ -17,6 +17,7 @@
 #include "Core/Debugger/PPCDebugInterface.h"
 #ifdef __3DS__
 #include "Core/PowerPC/BigEndianState.h"
+#include "Core/PowerPC/ExceptionHistory.h"
 #include "Core/PowerPC/JitArm11/JitArm11Context.h"
 #endif
 #include "Core/PowerPC/BreakPoints.h"
@@ -135,6 +136,9 @@ struct PowerPCState
 {
 #ifdef __3DS__
   JitArm11Context jit_context;
+
+  // Not between the GPRs and cr, so that both are within reach of LDRD and STRD.
+  alignas(16) PairedSingles ps;
 #endif
 
   u32 pc = 0;  // program counter
@@ -146,17 +150,17 @@ struct PowerPCState
   // gather pipe pointer for JIT access
   StoredPointer gather_pipe_ptr{};
   StoredPointer gather_pipe_base_ptr{};
+#ifdef __3DS__
+  StoredPointer gather_pipe_limit{};  // from here on, there's a batch
+#endif
 
-  StoredGPR gpr[32]{};  // General purpose registers. r1 = stack pointer.
+  // General purpose registers. r1 = stack pointer. (Aligned for loads and stores of two.)
+  alignas(8) StoredGPR gpr[32]{};
 
 #ifdef __3DS__
   // For JitArm11, these are registers like the GPRs. They're only here, not in spr.
   StoredGPR lr{};
   StoredGPR ctr{};
-#endif
-
-#ifdef __3DS__
-  alignas(16) PairedSingles ps;
 #elif !defined(_M_X86_64)
   // The paired singles are strange : PS0 is stored in the full 64 bits of each FPR
   // but ps calculations are only done in 32-bit precision, and PS1 is only 32 bits.
@@ -332,6 +336,10 @@ public:
   const PPCSymbolDB& GetSymbolDB() const { return m_symbol_db; }
   Core::BranchWatch& GetBranchWatch() { return m_branch_watch; }
   const Core::BranchWatch& GetBranchWatch() const { return m_branch_watch; }
+#ifdef __3DS__
+  ExceptionHistory& GetExceptionHistory() { return m_exception_history; }
+  const ExceptionHistory& GetExceptionHistory() const { return m_exception_history; }
+#endif
 
 private:
   void InitializeCPUCore(CPUCore cpu_core);
@@ -350,6 +358,9 @@ private:
   PPCSymbolDB m_symbol_db;
   PPCDebugInterface m_debug_interface;
   Core::BranchWatch m_branch_watch;
+#ifdef __3DS__
+  ExceptionHistory m_exception_history;
+#endif
 
   CPUThreadConfigCallback::ConfigChangedCallbackID m_registered_config_callback_id;
 

@@ -4,9 +4,13 @@
 #include "Core/CoreTiming.h"
 
 #include <algorithm>
+#include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -344,6 +348,9 @@ void CoreTimingManager::ForceExceptionCheck(s64 cycles)
     // Account for cycles already executed by adjusting the m_globals.slice_length
     m_globals.slice_length -= DowncountToCycles(ppc_state.downcount) - static_cast<int>(cycles);
     ppc_state.downcount = CyclesToDowncount(static_cast<int>(cycles));
+#ifdef __3DS__
+    m_sample_clock.ShortenSlice();
+#endif
   }
 }
 
@@ -385,6 +392,7 @@ void CoreTimingManager::Advance()
     std::ranges::pop_heap(m_event_queue, std::ranges::greater{});
     m_event_queue.pop_back();
 #ifdef __3DS__
+    ++evt.type->count;
     const Common::CTR::CpuProfile::Scope scope(Common::CTR::CpuProfile::Activity::Events,
                                                reinterpret_cast<uintptr_t>(evt.type));
 #endif
@@ -402,6 +410,10 @@ void CoreTimingManager::Advance()
     m_globals.slice_length = static_cast<int>(
         std::min<s64>(m_event_queue.front().time - m_globals.global_timer, m_globals.slice_length));
   }
+#ifdef __3DS__
+  m_globals.slice_length =
+      m_sample_clock.StartSlice(m_globals.global_timer, m_globals.slice_length);
+#endif
 
   ppc_state.downcount = CyclesToDowncount(m_globals.slice_length);
 
@@ -575,6 +587,29 @@ bool CoreTimingManager::UseSyncOnSkipIdle() const
   return m_config_sync_on_skip_idle;
 }
 
+bool CoreTimingManager::TryStartNextSlice()
+{
+  auto& ppc_state = m_system.GetPPCState();
+  if (!m_ts_queue.Empty() || m_event_queue.empty() || ppc_state.Exceptions != 0)
+    return false;
+  const s64 now =
+      m_globals.global_timer + m_globals.slice_length - DowncountToCycles(ppc_state.downcount);
+  const s64 next_event = m_event_queue.front().time;
+  if (next_event <= now)
+    return false;
+  int length = static_cast<int>(std::min<s64>(next_event - now, MAX_SLICE_LENGTH));
+#ifdef __3DS__
+  // (Something has to look at the time after that.)
+  if (m_sample_clock.IsTimed())
+    return false;
+  length = m_sample_clock.StartSlice(now, length);
+#endif
+  m_globals.global_timer = now;
+  m_globals.slice_length = length;
+  ppc_state.downcount = CyclesToDowncount(length);
+  return true;
+}
+
 void CoreTimingManager::LogPendingEvents() const
 {
   auto clone = m_event_queue;
@@ -638,6 +673,23 @@ void CoreTimingManager::TraceIdle()
                     static_cast<u32>(std::min<s64>(work, 0xFFFFFFFF)) / ticks_per_us);
   }
 }
+
+#ifdef __3DS__
+std::string CoreTimingManager::DescribeEventCounts()
+{
+  std::vector<std::pair<u32, std::string_view>> counts;
+  for (auto& [name, type] : m_event_types)
+  {
+    if (type.count != 0)
+      counts.emplace_back(std::exchange(type.count, 0), name);
+  }
+  std::ranges::sort(counts, std::ranges::greater{});
+  std::string text = "events:";
+  for (const auto& [count, name] : counts)
+    fmt::format_to(std::back_inserter(text), " {} {}", name, count);
+  return text;
+}
+#endif
 
 std::string CoreTimingManager::GetScheduledEventsSummary() const
 {

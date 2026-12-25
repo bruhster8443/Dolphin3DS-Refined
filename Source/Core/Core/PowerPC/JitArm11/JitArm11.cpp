@@ -15,6 +15,7 @@
 #include "Common/Align.h"
 #include "Common/Assert.h"
 #include "Common/CommonTypes.h"
+#include "Common/Hash.h"
 #include "Common/Logging/Log.h"
 #include "Common/MsgHandler.h"
 #include "Common/ScopeGuard.h"
@@ -84,6 +85,11 @@ u32 CheckBreakpointHelper(PowerPC::PowerPCManager* power_pc, u32 address)
   return power_pc->CheckAndHandleBreakPoints() ? 1 : 0;
 }
 
+u32 StartNextSliceHelper(JitArm11* jit)
+{
+  return jit->StartNextSlice() ? 1 : 0;
+}
+
 void SummaryOverflowHelper(JitArm11* jit)
 {
   jit->OnSummaryOverflow();
@@ -94,9 +100,9 @@ void SpeculationFailedHelper(JitArm11* jit, const JitArm11::SpeculationExit* exi
   jit->OnSpeculationFailed(*exit);
 }
 
-const u8* RepairFormatsHelper(JitArm11* jit, u32 address)
+u32 RepairFormatsHelper(JitArm11* jit, const JitArm11::FormatCheck* check)
 {
-  return jit->RepairFormats(address);
+  return jit->RepairFormats(*check) ? 1 : 0;
 }
 
 // Interpreter functions that only compute: they neither look at the time nor end the timing slice.
@@ -146,8 +152,13 @@ void JitArm11BlockCache::DestroyBlock(JitBlock& block)
   m_destroying = &block;
   JitBaseBlockCache::DestroyBlock(block);
   m_destroying = nullptr;
-  if (block.near_begin != block.near_end)
+  if (block.near_begin != block.near_end && !block.is_kept)
     JitArm11::GetHeader(block.near_begin)->block = nullptr;
+}
+
+bool JitArm11BlockCache::KeepBlock(JitBlock& block)
+{
+  return m_arm11.KeepBlock(&block);
 }
 
 void JitArm11BlockCache::WriteLinkBlock(const JitBlock::LinkData& source, const JitBlock* dest)
@@ -162,13 +173,25 @@ void JitArm11BlockCache::WriteLinkBlock(const JitBlock::LinkData& source, const 
   m_arm11.LinkExit(source, dest);
 }
 
+void JitArm11BlockCache::OnCodeChange(u32 address, u32 length)
+{
+  m_arm11.OnCodeChange(address, length);
+}
+
 void JitArm11BlockCache::WriteDestroyBlock(const JitBlock& block)
 {
   m_arm11.DestroyBlockEntry(block);
 }
 
 JitArm11::JitArm11(Core::System& system)
-    : JitBase(system), m_context(m_ppc_state.jit_context), m_block_cache(*this)
+    : JitBase(system), m_context(m_ppc_state.jit_context),
+      m_call_tree([this](u32 address) -> std::optional<u32> {
+        const u32 host_address = HostAddress(address);
+        if (host_address == 0)
+          return std::nullopt;
+        return Common::swap32(reinterpret_cast<const u8*>(host_address));
+      }),
+      m_skipper(system), m_block_cache(*this)
 {
 }
 
@@ -211,9 +234,15 @@ bool JitArm11::Init()
   m_context.core_timing = &m_system.GetCoreTiming();
   m_context.gpfifo = &m_system.GetGPFifo();
   m_context.system = &m_system;
-  m_context.steady_hosts = {};
+  m_cpu_state = m_system.GetCPU().GetStatePtr();
+  m_context.globals = {};
   m_context.mark = {};
   m_context.slice_end = nullptr;
+  m_context.exit = nullptr;
+  m_context.skipped_kinds = 0;
+  m_context.outer_draw_call = 0;
+  m_context.unknown_call = 0;
+  m_context.pointer_calls = nullptr;
   CpuProfile::s_mark = &m_context.mark;
   m_context.one = 1.0f;
   m_context.integer_high_word = 0xFFF80000;
@@ -237,32 +266,53 @@ bool JitArm11::Init()
   if (m_follows_convention)
     m_live_after_return &= ~GetUndefinedAfterReturn();
   m_more_after_return.clear();
+  m_checked_calls = {};
   m_access_targets.clear();
   m_format_notes.clear();
-  m_format_repairs = 0;
+  m_format_repairs.fill({});
+  m_num_format_repairs = 0;
+  m_num_format_changes = 0;
   m_gqr_failures.clear();
-  m_slice_ends.clear();
+  m_samples.clear();
+  m_sample_ticks = 0;
   m_block_samples.clear();
+  m_call_tree.Clear();
+  m_reported_activities = {};
+  m_reported_details.clear();
   m_compiled_blocks = 0;
   m_compiled_hot_blocks = 0;
+  m_revived_blocks = 0;
   m_first_runs = 0;
   m_slow_dispatches = 0;
+  m_slices = 0;
   m_logged_blocks.clear();
   m_runs = {};
   m_interprets_first_runs = !m_is_compatible && !IsDebuggingEnabled();
   m_hot_blocks.clear();
   m_hot_candidates = {};
+  m_slices_since_halved = 0;
   m_watches_left.clear();
   m_branch_history.Clear();
+  m_step_count = 0;
+  m_known_assumptions.clear();
+  m_assumptions_changed = true;
+  m_blocks_until_memory_check = 0;
+  m_has_to_load_code = true;
+  m_has_code_file = false;
+  m_num_loaded_blocks = 0;
+  m_num_new_blocks = 0;
 
   // The dispatcher and its entry and exit go at the start of the region; blocks use the rest,
   // which is all that ClearCache clears.
   m_full_region = code_region;
   m_full_region_size = size;
   UseRegion(code_region, size);
+  m_has_pairs = false;
   m_catches_aborts = !m_is_compatible && TestAccessExits();
   UseRegion(code_region, size);
   GenerateAsmRoutines();
+  m_routines_checksum =
+      Common::ComputeCRC32(code_region, static_cast<size_t>(GetCodePtr() - code_region));
   u8* const blocks = reinterpret_cast<u8*>((reinterpret_cast<uintptr_t>(GetCodePtr()) + 63) & ~63U);
   UseRegion(blocks, size - static_cast<size_t>(blocks - code_region));
   u8* const hot_blocks = code_region + size - size / 4;
@@ -287,6 +337,7 @@ bool JitArm11::Init()
 
   if (!m_block_cache.Init())
     return false;
+  m_context.lines_with_blocks = m_block_cache.GetBlockBitSet();
 
   code_block.m_stats = &js.st;
   code_block.m_gpa = &js.gpa;
@@ -303,6 +354,7 @@ bool JitArm11::Init()
 void JitArm11::Shutdown()
 {
   LogProfile();
+  SaveCode();
   CpuProfile::s_mark = &CpuProfile::s_first_mark;
   m_block_cache.Shutdown();
   FreeDispatchTable();
@@ -372,6 +424,7 @@ void JitArm11::GenerateAsmRoutines()
   m_exit_to_r0 = GetCodePtr();
   SETEND(false);
   const u8* const store_pc = GetCodePtr();
+  STR(LR, PPC_REG, CTX_OFF(exit));  // (for the log)
   STR(R0, PPC_REG, PPCSTATE_OFF(pc));
   STR(R0, PPC_REG, PPCSTATE_OFF(npc));
   m_dispatcher_exit = GetCodePtr();
@@ -382,15 +435,36 @@ void JitArm11::GenerateAsmRoutines()
   VPOP(8, 8);
   POP(RESTORED_REGS);
 
-  SetJumpTarget(slice_over);
-  SETEND(false);
-  STR(LR, PPC_REG, CTX_OFF(slice_end));
-  B(store_pc);
+  // An idle loop has used up the timing slice. Goes on at R0. Called with BL.
+  constexpr Reg SLICE_END_REG = R2;
+  m_end_idle_slice = GetCodePtr();
+  MOV(SLICE_END_REG, Operand2::Imm(0));
+  const FixupBranch idle = B();
 
-  // A call to R0. R1 = the tag of its return address, whose code is where the BL came from.
-  m_dispatch_call = GetCodePtr();
-  PUSH((1U << 1) | LR_BIT);
-  B(m_dispatch_indirect);
+  // The end of a timing slice. Mostly, the code can go on with the next one.
+  SetJumpTarget(slice_over);
+  MOV(SLICE_END_REG, Op(LR));
+  SetJumpTarget(idle);
+  LDR(R3, PPC_REG, CTX_OFF(jit));
+  SETEND(false);
+  STR(LR, PPC_REG, CTX_OFF(exit));
+  STR(SLICE_END_REG, PPC_REG, CTX_OFF(slice_end));
+  STR(R0, PPC_REG, PPCSTATE_OFF(pc));
+  STR(R0, PPC_REG, PPCSTATE_OFF(npc));
+  STR(DOWNCOUNT_REG, PPC_REG, PPCSTATE_OFF(downcount));
+  LDR(R1, PPC_REG, CTX_OFF(return_stack));
+  SUB(R1, R1, Op(SP));
+  CMP(R1, Operand2::Imm(MAX_STACK_USE));
+  B(m_dispatcher_exit, CC_HI);
+  MOV(R0, Op(R3));
+  QuickCall(reinterpret_cast<const void*>(&StartNextSliceHelper));
+  LDR(DOWNCOUNT_REG, PPC_REG, PPCSTATE_OFF(downcount));
+  CMP(R0, Operand2::Imm(0));
+  B(m_dispatcher_exit, CC_EQ);
+  SETEND(true);
+  B(m_dispatcher);
+
+  GenerateCallDispatcher();
 
   // Something a block was compiled for turned out not to be so. Called with BL, after which there
   // is a SpeculationExit, with the guest registers in PowerPCState.
@@ -404,6 +478,7 @@ void JitArm11::GenerateAsmRoutines()
   LDR(R1, EXIT_REG, offsetof(SpeculationExit, cycles_and_speculation));
   LDR(R0, EXIT_REG, offsetof(SpeculationExit, resume_pc));
   SUB(DOWNCOUNT_REG, DOWNCOUNT_REG, Operand2::Reg(R1, ST_LSR, 8));
+  MOV(LR, Op(EXIT_REG));
   B(store_pc);
 
   // There's at least one batch in the gather pipe. Called with BL.
@@ -420,21 +495,38 @@ void JitArm11::GenerateAsmRoutines()
   B(m_dispatch_r0);
 
   // The FPRs don't have the formats that the block is compiled for. Called with BL, after which
-  // there's its address, with nothing in the registers yet.
+  // there is a FormatCheck, with nothing in the registers yet.
   m_repair_formats = GetCodePtr();
-  constexpr Reg BLOCK_REG = R6;
+  constexpr Reg CHECK_REG = R6;
   LDR(R0, PPC_REG, CTX_OFF(jit));
   SETEND(false);
-  LDR(BLOCK_REG, LR, 0);
-  MOV(R1, Op(BLOCK_REG));
+  MOV(CHECK_REG, Op(LR));
+  MOV(R1, Op(CHECK_REG));
   QuickCall(reinterpret_cast<const void*>(&RepairFormatsHelper));
-  SETEND(true);
   CMP(R0, Operand2::Imm(0));
-  BX(R0, CC_NE);
-  MOV(R0, Op(BLOCK_REG));
+  LDR(R0, CHECK_REG, offsetof(FormatCheck, block_address));
+  SETEND(true);
+  ADD(PC, CHECK_REG, Operand2::Imm(sizeof(FormatCheck)), CC_NE);
   B(m_exit_to_r0);
 
   JitArm11Memory::FlushCode(m_enter_code, GetCodePtr());
+
+  // Guest registers are in PowerPCState by then.
+  constexpr u32 STATE = (1U << PPC_REG) | (1U << DOWNCOUNT_REG);
+  constexpr u32 ADDRESS = 1U << R0;
+  constexpr u32 RETURN_TAG = 1U << R1;
+  m_scheduler.SetWaysOut(std::array<Scheduler::WayOut, 10>{{
+      {m_dispatcher, STATE},
+      {m_dispatch_r0, STATE | ADDRESS},
+      {m_dispatch_npc, STATE},
+      {m_dispatch_indirect, STATE | ADDRESS},
+      {m_dispatch_call, STATE | ADDRESS | RETURN_TAG},
+      {m_dispatch_return, STATE | ADDRESS},
+      {m_exit_to_r0, STATE | ADDRESS},
+      {m_dispatcher_exit, STATE},
+      {m_end_idle_slice, STATE | ADDRESS},
+      {m_speculation_failed, STATE},
+  }});
 }
 
 // Everything generated code assumes about the state of the machine.
@@ -451,17 +543,63 @@ void JitArm11::PrepareToRun()
     m_clear_requested = true;
   }
   if (m_clear_requested)
-    ClearCache();
+    SetBlocksAside(false);
+  if (m_assumptions_changed)
+    UpdateAssumptions();
+}
+
+// At the end of a timing slice, between two blocks: does what Run() does then, or at least what
+// can't wait, and starts the next slice. That's quicker, because the CPU's caches need less for it
+// than for a round of Run(), and the calls on the stack still count afterwards. Returns whether the
+// code can go on. (Events may have changed where.)
+bool JitArm11::StartNextSlice()
+{
+  auto& core_timing = m_system.GetCoreTiming();
+  const SampleClock& sample_clock = core_timing.GetSampleClock();
+  if (m_short_breaks_left == 0 || m_clear_requested || sample_clock.IsTimed() ||
+      m_skipper.NeedsUpdate())
+  {
+    return false;
+  }
+  --m_short_breaks_left;
+  ++m_short_breaks;
+  AddStep(Step::Run, m_run_start);
+  CountSlice();
+  if (std::exchange(m_context.slice_end, nullptr) && !IsNextBlockHot())
+    CountHotCandidate(m_ppc_state.pc);
+
+  if (!core_timing.TryStartNextSlice())
+  {
+    const CpuProfile::Scope events(CpuProfile::Activity::Events);
+    core_timing.Advance();
+  }
+  m_run_start = m_ppc_state.pc;
+  if (sample_clock.IsTimed())
+    m_timed_since = CpuProfile::GetTicks();
+  return !m_clear_requested && !m_assumptions_changed && *m_cpu_state == CPU::State::Running;
+}
+
+// Whether the dispatch table leads to a hot block at pc.
+bool JitArm11::IsNextBlockHot() const
+{
+  const u32 address = m_ppc_state.pc;
+  const u32 tag = address ^ static_cast<u32>(m_ppc_state.feature_flags);
+  return std::ranges::any_of(GetDispatchSet(address).entries, [&](const DispatchEntry& entry) {
+    return entry.tag == tag && m_hot_code.Contains(entry.entry);
+  });
 }
 
 void JitArm11::Run()
 {
+  // (What runs before this only gets the game from the disc.)
+  if (std::exchange(m_has_to_load_code, false))
+    LoadCode();
   auto& core_timing = m_system.GetCoreTiming();
-  const CPU::State* const state_ptr = m_system.GetCPU().GetStatePtr();
   const CpuProfile::Scope outside(CpuProfile::Activity::Compile);
   const AbortCatcher catcher(*this);
-  while (*state_ptr == CPU::State::Running)
+  while (*m_cpu_state == CPU::State::Running)
   {
+    m_short_breaks_left = MAX_SHORT_BREAKS;
     // Start a new timing slice. Exceptions may change the PC.
     {
       const CpuProfile::Scope events(CpuProfile::Activity::Events);
@@ -471,7 +609,7 @@ void JitArm11::Run()
     RunCode(nullptr);
     // Generated code came back before the end of the slice: the next block isn't in the dispatch
     // table, or something PrepareToRun looks at has changed.
-    while (m_ppc_state.downcount > 0 && *state_ptr == CPU::State::Running)
+    while (m_ppc_state.downcount > 0 && *m_cpu_state == CPU::State::Running)
     {
       PrepareToRun();
       RunBlock();
@@ -481,36 +619,57 @@ void JitArm11::Run()
       CpuProfile::UpdateCounters();
     if (s_profile_requested.load(std::memory_order_relaxed))
       LogProfile();
+    if (m_context.skipped_kinds != 0)
+      UpdateSkippedKinds();
+    if (m_skipper.NeedsUpdate())
+      UpdateSkipper();
   }
 }
 
 void JitArm11::RunCode(const u8* entry)
 {
   const CpuProfile::Scope game(CpuProfile::Activity::Game);
+  m_run_start = m_ppc_state.pc;
+  const SampleClock& sample_clock = m_system.GetCoreTiming().GetSampleClock();
+  if (sample_clock.IsTimed())
+    m_timed_since = CpuProfile::GetTicks();
   EnterCode(entry);
+  if (sample_clock.IsTimed())
+    m_sample_ticks += static_cast<u32>(CpuProfile::GetTicks() - m_timed_since);
+  AddStep(Step::Run, m_run_start);
 }
 
 void JitArm11::RunBlock()
 {
-  if (IsFirstRun(m_ppc_state.pc))
+  if (m_context.skipped_kinds != 0 && SkipFunction())
+    return;
+  const u32 address = m_ppc_state.pc;
+  const bool is_first_run = IsFirstRun(address);
+  const u8* entry = is_first_run ? nullptr : m_block_cache.Dispatch();
+  if (entry)
+    ++m_slow_dispatches;
+  else if (MayHaveKeptBlock(address, is_first_run))
+    entry = ReviveBlock();
+
+  if (entry)
+  {
+    RememberInDispatchTable(address, entry);
+    RunCode(entry);
+  }
+  else if (is_first_run)
   {
     InterpretBlock();
   }
-  else if (const u8* const entry = m_block_cache.Dispatch())
-  {
-    ++m_slow_dispatches;
-    RememberInDispatchTable(m_ppc_state.pc, entry);
-    RunCode(entry);
-  }
   else
   {
-    Jit(m_ppc_state.pc);
+    Jit(address);
   }
 }
 
 void JitArm11::SingleStep()
 {
   const AbortCatcher catcher(*this);
+  m_short_breaks_left = 0;
   m_system.GetCoreTiming().Advance();
   PrepareToRun();
   RunBlock();
@@ -660,12 +819,12 @@ bool JitArm11::MakeRoom(CodeRing* ring, size_t size)
   }
 
   // Not possible anymore once the blocks are gone.
-  AssignSliceEnds();
+  AssignSamples();
 
   // Erase some more than necessary, as making the changes visible takes about as long for many
   // blocks as for one.
   constexpr size_t EXTRA_ROOM = 0x10000;
-  m_making_room = true;
+  m_skip_redirects = true;
   while (ring->GetFreeSpace() < size ||
          (ring->oldest_block != ring->end && ring->GetFreeSpace() < size + EXTRA_ROOM))
   {
@@ -681,17 +840,23 @@ bool JitArm11::MakeRoom(CodeRing* ring, size_t size)
     else
     {
       const BlockHeader& header = *GetHeader(ring->oldest_block);
-      if (header.block)
+      if (header.block && header.block->is_kept)
       {
-        // It has to prove once more that it's hot.
+        m_block_cache.EraseKeptBlock(*header.block);
+      }
+      else if (header.block)
+      {
+        // It has to prove once more that it's hot, or that it's worth compiling.
         if (is_hot)
           m_hot_blocks.erase(header.block->effectiveAddress);
+        else
+          CountRunsAgain(header.block->effectiveAddress);
         m_block_cache.EraseSingleBlock(*header.block);
       }
       ring->oldest_block = header.next;
     }
   }
-  m_making_room = false;
+  m_skip_redirects = false;
   return true;
 }
 
@@ -712,9 +877,12 @@ void JitArm11::Jit(u32 address)
     s_compile_time.fetch_add(Common::Timer::NowUs() - start_time, std::memory_order_relaxed);
   });
 
+  AddStep(Step::Compile, address);
   m_is_hot = IsHot(address);
   if (m_is_hot)
     ++m_compiled_hot_blocks;
+  else
+    m_skipper.OnNewBlock();
   CodeRing* const ring = m_is_hot ? &m_hot_code : &m_usual_code;
 
   // Nearly all blocks fit into the first of these, and any into the second.
@@ -742,7 +910,10 @@ bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
   const u32 next_pc =
       m_is_hot && !IsDebuggingEnabled() ?
           analyzer.AnalyzeUsualPath(address, &code_block, &m_code_buffer,
-                                    {m_branch_history, m_hot_blocks, m_follows_convention}) :
+                                    {.history = m_branch_history,
+                                     .other_starts = m_hot_blocks,
+                                     .trusts_returns = m_follows_convention,
+                                     .passes_interrupt_switches = CanPassInterruptSwitches()}) :
           analyzer.Analyze(address, &code_block, &m_code_buffer, m_code_buffer.size());
   if (code_block.m_memory_exception)
   {
@@ -753,8 +924,10 @@ bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
     WARN_LOG_FMT(POWERPC, "ISI exception at {:#010x}", next_pc);
     return true;
   }
-  if (!CheckCalls())
-    ClearCache();
+  CheckCalls();
+  // The way around that loop is known now, and only a hot block may take it.
+  if (code_block.m_leads_to_busy_wait && !IsHot(next_pc))
+    MakeHot(next_pc);
 
   if (!MakeRoom(ring, room))
     return false;
@@ -777,6 +950,7 @@ bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
       Common::AlignUp(static_cast<size_t>(b->near_end - begin), sizeof(BlockHeader));
   ring->next_block = std::min(begin + size, ring->oldest_block);
   *GetHeader(begin) = {.block = b, .next = ring->next_block};
+  m_steady_unchecked |= m_unchecked_guests;
 
   // Linking patches the new block's exits (flushed with the block) and other blocks' exits to it.
   // FlushCode takes care of those, and of the exits to blocks that made room for this one.
@@ -785,6 +959,7 @@ bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
   m_block_cache.FinalizeBlock(*b, jo.enableBlocklink, code_block, m_code_buffer);
   m_new_block_begin = m_new_block_end = nullptr;
   FlushCode(code_begin, b->near_end);
+  PrepareToKeep(b);
   return true;
 }
 
@@ -800,13 +975,18 @@ bool JitArm11::DoJit(u32 address, JitBlock* b, u32 next_pc)
   m_far_code.clear();
   m_access_exits.clear();
   m_exit_formats.clear();
+  m_unchecked_guests = 0;
   m_block_ended = false;
 
   AnalyzeBlock(next_pc);
+  b->undefined_after_returns = GetUndefinedMask(m_changes & m_undefined);
   ReserveEntry();
   b->normalEntry = b->checked_entry = GetWritableCodePtr();
   InitRegCache();
-  EmitLoopEntry();
+  if (CompileCacheLoop())
+    m_block_ended = true;
+  else
+    EmitLoopEntry();
 
   auto& cpu = m_system.GetCPU();
   auto& breakpoints = m_system.GetPowerPC().GetBreakPoints();
@@ -830,8 +1010,12 @@ bool JitArm11::DoJit(u32 address, JitBlock* b, u32 next_pc)
       continue;
     }
 
-    if (m_info->hooked && HandleFunctionHooking(op.address))
-      break;
+    if (m_info->hooked)
+    {
+      EmitFunctionCheck(op.address, m_resume.cycles);
+      if (HandleFunctionHooking(op.address))
+        break;
+    }
     if (op.skip || m_info->merged)
       continue;
 
@@ -890,13 +1074,15 @@ void JitArm11::ScheduleMainPath(const JitBlock& b)
   const auto get_index = [&b](const u8* code) {
     return static_cast<u32>(code - b.checked_entry) / static_cast<u32>(sizeof(u32));
   };
-  // The exits for data aborts rely on what has happened before the access and what hasn't.
-  m_fixed_instructions.clear();
+  m_scheduled_accesses.clear();
   for (const AccessExit& access_exit : m_access_exits)
-    m_fixed_instructions.push_back(get_index(access_exit.access));
+    m_scheduled_accesses.push_back({get_index(access_exit.access), get_index(access_exit.exit)});
 
   m_scheduler.Run({reinterpret_cast<u32*>(b.checked_entry), get_index(GetCodePtr())},
-                  get_index(b.far_begin), m_fixed_instructions);
+                  get_index(b.far_begin), m_scheduled_accesses);
+
+  for (size_t i = 0; i < m_access_exits.size(); ++i)
+    m_access_exits[i].access = b.checked_entry + m_scheduled_accesses[i].access * sizeof(u32);
 }
 
 // --- Block linking ---
@@ -955,8 +1141,8 @@ void JitArm11::LinkExit(const JitBlock::LinkData& source, const JitBlock* dest)
 
 void JitArm11::DestroyBlockEntry(const JitBlock& block)
 {
-  // Before MakeRoom's changes are made visible, no generated code runs.
-  if (m_skip_patches || m_making_room || block.near_begin == block.near_end)
+  // (No generated code runs until MakeRoom's or EraseBlocks' changes are visible.)
+  if (m_skip_patches || m_skip_redirects || block.near_begin == block.near_end)
     return;
   // Exits still linked to this block (unlinking is flushed lazily) now go on through the
   // dispatcher. That must be visible right away: the guest code may have changed.
@@ -982,11 +1168,13 @@ void JitArm11::DestroyBlockEntry(const JitBlock& block)
 
 // --- Leaving a block ---
 
+// All ways out of a block use BL, so that the log can say which one it was (see AddStep).
+
 // The way out through the dispatcher or to C++: R0 = address, then on to target.
 void JitArm11::EmitJumpWithAddress(u32 address, const u8* target)
 {
   LDR(R0, PC, 0);  // the word after the branch
-  B(target);
+  BL(target);
   Write32(Common::swap32(address));
 }
 
@@ -1031,8 +1219,8 @@ void JitArm11::EmitExitStores(const RegState& regs, const LiveSet& live)
     STR(BASE_REGS[regs.pipe_base], PPC_REG, PPCSTATE_OFF(gather_pipe_ptr));
   if (regs.pipe_unchecked == 0)
     return;
-  TST(EmitReadGatherPipePointer(regs.pipe_base, R1), Operand2::Imm(GPFifo::GATHER_PIPE_BATCH_SIZE));
-  BL(m_send_gather_pipe, CC_NE);
+  EmitCompareWithBatch(EmitReadGatherPipePointer(regs.pipe_base, R1));
+  BL(m_send_gather_pipe, CC_HS);
 }
 
 void JitArm11::EmitExit(const RegState& regs, u32 destination, u32 cycles, const LiveSet& live)
@@ -1059,7 +1247,7 @@ void JitArm11::EmitIdleExit(const RegState& regs, u32 destination, u32 cycles)
   EmitSubtractCycles(cycles);
   LDR(R0, PPC_REG, CTX_OFF(core_timing));
   EmitTimedCall(reinterpret_cast<const void*>(&IdleHelper));
-  EmitJumpWithAddress(destination, m_exit_to_r0);
+  EmitJumpWithAddress(destination, m_end_idle_slice);
 }
 
 void JitArm11::EmitIndirectExit(const RegState& regs, u32 cycles)
@@ -1194,8 +1382,21 @@ void JitArm11::EmitIndirectCallExit(const RegState& regs, u32 return_address, u3
 
 void JitArm11::EmitReturnExit(const RegState& regs, u32 cycles, const LiveSet& live)
 {
-  const Reg address = ReadStateGuest(regs, GUEST_LR, R0);
-  EmitExitStores(regs, live);
+  Reg address = ReadStateGuest(regs, GUEST_LR, R0);
+  if (((BASE_REG_MASK >> address) & 1) != 0)
+  {
+    MOV(R0, Op(address));
+    address = R0;
+  }
+  // From here on, r12 and lr are for something else.
+  LiveSet stored = live;
+  for (u64 rest = regs.loaded & regs.dirty; rest != 0; rest &= rest - 1)
+  {
+    const u32 guest = static_cast<u32>(std::countr_zero(rest));
+    if (regs.host[guest] >= static_cast<int>(CACHE_SIZE))
+      stored.regs |= LiveGuest(guest);
+  }
+  EmitExitStores(regs, stored);
   EmitSubtractCycles(cycles);
   POP((1U << 2) | LR_BIT);
   Reg tag = address;
@@ -1210,9 +1411,9 @@ void JitArm11::EmitReturnExit(const RegState& regs, u32 cycles, const LiveSet& l
   // (The CPU's return stack is only for returns without a condition.)
   const FixupBranch elsewhere = B(CC_NE);
   BX(LR);
-  AddFarCode(elsewhere, [this, address, regs, live] {
+  AddFarCode(elsewhere, [this, address, regs, stored] {
     // Or somewhere else, where nobody knows what's needed.
-    EmitStores(regs, LIVE_ALL & ~live);
+    EmitStores(regs, LIVE_ALL & ~stored);
     if (address != R0)
       MOV(R0, Op(address));
     BL(m_dispatch_return);
@@ -1223,7 +1424,7 @@ void JitArm11::EmitNpcExit(const RegState& regs, u32 cycles)
 {
   EmitExitStores(regs, LIVE_ALL);
   EmitSubtractCycles(cycles);
-  B(m_dispatch_npc);
+  BL(m_dispatch_npc);
 }
 
 void JitArm11::EmitExceptionExit(const RegState& regs, u32 pc, u32 cycles)
@@ -1235,7 +1436,7 @@ void JitArm11::EmitExceptionExit(const RegState& regs, u32 pc, u32 cycles)
   EmitSubtractCycles(cycles);
   LDR(R0, PPC_REG, CTX_OFF(power_pc));
   EmitTimedCall(reinterpret_cast<const void*>(&CheckExceptionsHelper));
-  B(m_dispatcher);
+  BL(m_dispatcher);
 }
 
 void JitArm11::EmitSlowExit(const RegState& regs, u32 resume_pc, u32 cycles)
@@ -1361,7 +1562,7 @@ bool JitArm11::HandleFunctionHooking(u32 address)
   EmitSubtractCycles(js.downcountAmount + js.st.numCycles);
   LDR(R0, PPC_REG, PPCSTATE_OFF(npc));
   REV(R0, R0);
-  B(m_exit_to_r0);
+  BL(m_exit_to_r0);
   m_steady_written = 0;
   m_block_ended = true;
   return true;
@@ -1639,16 +1840,12 @@ void JitArm11::EmitFarCode()
   m_far_code.clear();
 }
 
-void JitArm11::AddInterpreterFallback(const SlowBranch& slow, UGeckoInstruction inst,
-                                      int moved_base, s32 base_offset)
+void JitArm11::AddInterpreterFallback(const SlowBranch& slow, UGeckoInstruction inst)
 {
   const u8* const done = MarkReturnPoint();
-  AddFarCode(slow.branch, [this, before = slow.regs, after = m_regs, inst, moved_base, base_offset,
-                           info = js.op->opinfo, changed = m_info->effects.out.regs,
-                           kept = GetKeptRegs(), done] {
+  AddFarCode(slow.branch, [this, before = slow.regs, after = m_regs, inst, info = js.op->opinfo,
+                           changed = m_info->effects.out.regs, kept = GetKeptRegs(), done] {
     EmitStores(before, {LIVE_ALL_REGS, 0});
-    if (moved_base >= 0)
-      MoveBase(moved_base, base_offset);
     BeginCall(kept);
     EmitInterpreterCall(inst, info);
     EndCall(kept);
@@ -1691,7 +1888,7 @@ std::size_t JitArm11::DisassembleFarCode(const JitBlock& block, std::ostream& st
 
 void JitArm11::ClearCache()
 {
-  AssignSliceEnds();
+  AssignSamples();
 
   // All code goes away, so nothing needs unlinking.
   m_skip_patches = true;
@@ -1706,4 +1903,9 @@ void JitArm11::ClearCache()
   m_clear_requested = false;
   RefreshConfig();
   Host_JitCacheInvalidation();
+}
+
+void JitArm11::ClearSafe()
+{
+  SetBlocksAside(true);
 }

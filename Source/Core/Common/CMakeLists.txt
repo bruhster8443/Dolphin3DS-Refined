@@ -73,6 +73,7 @@ add_library(common
   FileUtil.h
   FixedSizeQueue.h
   Flag.h
+  FlatRangeSet.h
   FloatUtils.cpp
   FloatUtils.h
   Functional.h
@@ -237,6 +238,10 @@ if(NINTENDO_3DS)
   list(REMOVE_ITEM _common_sources MemoryUtil.cpp)
   set_target_properties(common PROPERTIES SOURCES "${_common_sources}")
   target_sources(common PRIVATE
+    CTR/BackgroundFile.cpp
+    CTR/BackgroundFile.h
+    CTR/BackgroundLog.cpp
+    CTR/BackgroundLog.h
     CTR/CodeMemory.cpp
     CTR/CodeMemory.h
     CTR/Cores.cpp

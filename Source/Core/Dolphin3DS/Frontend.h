@@ -3,11 +3,10 @@
 
 #pragma once
 
-#include <string>
-
 namespace Dolphin3DS::Frontend
 {
-bool IsMenuOpen();
+// Ends the game that's running. Any thread.
 void RequestStop();
-void SetStatusLine(const std::string& line);
+// Whether the in-game settings are up. The game gets no input then.
+bool IsMenuOpen();
 }  // namespace Dolphin3DS::Frontend

@@ -39,6 +39,7 @@
 #else
 #include <libgen.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -102,6 +103,18 @@ FileInfo::FileInfo(const char* path)
   }
   else
 #endif
+#ifdef __3DS__
+  {
+    // The standard library asks for the kind of a file and for its size one after the other, and
+    // each question takes a few milliseconds on the SD card.
+    struct stat info;
+    m_exists = stat(path, &info) == 0;
+    m_status.type(!m_exists             ? fs::file_type::not_found :
+                  S_ISDIR(info.st_mode) ? fs::file_type::directory :
+                                          fs::file_type::regular);
+    m_size = IsFile() ? info.st_size : 0;
+  }
+#else
   {
     const auto fs_path = StringToPath(path);
     std::error_code error;
@@ -111,6 +124,7 @@ FileInfo::FileInfo(const char* path)
       m_size = 0;
     m_exists = fs::exists(m_status);
   }
+#endif
 }
 
 bool FileInfo::Exists() const
@@ -306,7 +320,7 @@ bool Rename(const std::string& srcFilename, const std::string& destFilename)
   return !error;
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__3DS__)
 static void FSyncPath(const char* path)
 {
   int fd = open(path, O_RDONLY);
@@ -333,7 +347,7 @@ bool RenameSync(const std::string& srcFilename, const std::string& destFilename)
       ERROR_LOG_FMT(COMMON, "{} sync failed on {}: {}", __func__, srcFilename, err);
     close(fd);
   }
-#else
+#elif !defined(__3DS__)
   char* path = strdup(srcFilename.c_str());
   FSyncPath(path);
   FSyncPath(dirname(path));
@@ -349,6 +363,17 @@ bool CopyRegularFile(std::string_view source_path, std::string_view destination_
 {
   DEBUG_LOG_FMT(COMMON, "{}: {} --> {}", __func__, source_path, destination_path);
 
+#ifdef __3DS__
+  // The function below would also copy the file's permissions, and fail because there are none.
+  std::string contents;
+  if (ReadFileToString(std::string(source_path), contents) &&
+      WriteStringToFile(std::string(destination_path), contents))
+  {
+    return true;
+  }
+  ERROR_LOG_FMT(COMMON, "{}: failed {} --> {}", __func__, source_path, destination_path);
+  return false;
+#else
   auto src_path = StringToPath(source_path);
   auto dst_path = StringToPath(destination_path);
   std::error_code error;
@@ -359,6 +384,7 @@ bool CopyRegularFile(std::string_view source_path, std::string_view destination_
                   error.message());
   }
   return copied;
+#endif
 }
 
 // Returns the size of a file (or returns 0 if the path isn't a file that exists)
@@ -807,11 +833,8 @@ static std::string CreateSysDirectoryPath()
   sys_directory = s_android_sys_directory + DIR_SEP;
   ASSERT_MSG(COMMON, !s_android_sys_directory.empty(), "Sys directory has not been set");
 #elif defined(__3DS__)
-  // Dolphin3DS embeds Data/Sys in its CIA's RomFS and reads it in place. The frontend mounts
-  // romfs:/ before anything asks for this path. A Sys folder on the SD card is the fallback.
+  // It's in the RomFS of Dolphin3DS's CIA.
   sys_directory = "romfs:/" SYS_FOLDER_NAME DIR_SEP;
-  if (!IsDirectory(sys_directory + "GameSettings"))
-    sys_directory = DOLPHIN_3DS_ROOT_DIR DIR_SEP SYS_FOLDER_NAME DIR_SEP;
 #else
   const std::string local_sys_directory = GetExeDirectory() + DIR_SEP SYS_FOLDER_NAME DIR_SEP;
   if (IsDirectory(local_sys_directory))

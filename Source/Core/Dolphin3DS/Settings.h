@@ -5,31 +5,26 @@
 
 #include <string>
 
-// Where Dolphin3DS keeps its files, and the defaults it writes on first run.
+// Where Dolphin3DS keeps its files, and its settings.
 //
-// Dolphin3DS ships as a CIA. Dolphin's support files (Data/Sys) are embedded in its RomFS and read
-// in place from romfs:/Sys/. The SD card folder holds only the user's data:
+// Dolphin's own files (Data/Sys) are in the CIA's RomFS and are read from there, romfs:/Sys/. The
+// folder on the SD card only has the user's data:
 //
-//   sdmc:/3ds/Dolphin/Games/            .iso/.gcm/.rvz/.gcz/.ciso/.wia/.wbfs/.dol/.elf files
+//   sdmc:/3ds/Dolphin/Games/   .iso/.gcm/.rvz/.gcz/.ciso/.wia/.wbfs/.dol/.elf files
 //   sdmc:/3ds/Dolphin/Covers/           box art for the menu: <game ID>.png or <file name>.png
-//   sdmc:/3ds/Dolphin/Config/           Dolphin.ini, controller settings, GameSettings/
-//   sdmc:/3ds/Dolphin/Saves/            GC/ (memory cards), Wii/ (NAND), States/ (save states)
-//   sdmc:/3ds/Dolphin/Cache/            rebuilt when needed, safe to delete
-//   sdmc:/3ds/Dolphin/Load/             mods: Riivolution/, Textures/, GraphicMods/ ...
+//   sdmc:/3ds/Dolphin/Config/  Dolphin.ini and the controls. The user can add GameSettings/ with
+//                              other settings for single games.
+//   sdmc:/3ds/Dolphin/Saves/   GC/ (memory cards), Wii/ (the Wii's memory)
+//   sdmc:/3ds/Dolphin/Cache/   made again when needed, safe to delete
+//
+// Dolphin has more folders than that, which it would only use for things that Dolphin3DS can't do
+// (yet). They have a place in here as well, but aren't created (see also
+// Storage::RemoveUnusedFolders()).
 namespace Dolphin3DS::Settings
 {
-// The range of the virtual CPU's clock, in percent of the real console's. Below 100, the emulated
-// CPU does less work in each frame, which is less work for the 3DS as well.
-constexpr int MIN_CPU_CLOCK = 10;
-constexpr int MAX_CPU_CLOCK = 100;
-
 std::string RootDir();
-// romfs:/Sys/ normally; sdmc:/3ds/Dolphin/Sys/ if the CIA was built without RomFS.
-std::string SysDir();
-bool SysIsBundled();
 std::string UserDir();
 std::string GamesDir();
-std::string CoversDir();
 std::string ConfigDir();
 std::string SavesDir();
 std::string CacheDir();
@@ -39,24 +34,59 @@ std::string LoadDir();
 // layout above.
 void ApplyUserLayout();
 
-// Starts a fresh Cache/Logs/dolphin.log. Call before UICommon::Init(), which opens it.
-void PrepareLogFile();
-// Call after UICommon::Init(): Dolphin's warnings and errors, panic alerts included, go to the log
-// file, so a crash can be reported with the messages that led up to it.
-void EnableLogFile();
-
-// Creates the folders above. Returns false (with a message) if the Sys files can't be found.
+// Creates the folders above. Returns false (with a message) if one can't be created.
 bool EnsureDirectories(std::string* error);
 
-// Call after UICommon::Init(). Writes 3DS-appropriate settings the first time Dolphin3DS runs
-// (interpreter CPU core, HLE audio, software renderer, NDSP audio, a 3DS GameCube pad profile).
-void ApplyFirstRunDefaults();
+// Call after UICommon::Init(). Writes settings that suit the 3DS, and the controls, when Dolphin3DS
+// runs for the first time.
+void ApplyDefaultsOnce();
+// The same again, for the user.
+void RestoreDefaults();
 
-// The CPU core: 0 = JIT, 1 = JIT that doesn't rely on how games use registers (slower, in case a
-// game misbehaves), 2 = cached interpreter, 3 = interpreter.
-int GetCPUChoice();
-void SetCPUChoice(int choice);
+// The settings on the settings page. They only get written to the SD card by Save(), as that takes
+// a moment.
+void Save();
 
+enum class GameCode
+{
+  Jit,
+  CompatibleJit,  // Doesn't rely on how games use registers: slower, in case a game misbehaves.
+  CachedInterpreter,
+  Interpreter,
+};
+GameCode GetGameCode();
+void SetGameCode(GameCode game_code);
+
+enum class Graphics
+{
+  Gpu,
+  CompatibleGpu,  // The CPU does the work for the vertices: slower, in case something looks wrong.
+  Software,
+};
+Graphics GetGraphics();
+void SetGraphics(Graphics graphics);
+
+// Whether the game and the video thread run at the same time, each on a core.
+enum class TwoCores
+{
+  Always,    // The game may start its next frame while the last one is still being drawn.
+  InStep,    // It waits for the video thread at the end of each frame.
+  IfStable,  // Only for the games that Dolphin's own game settings allow it for.
+};
+TwoCores GetTwoCores();
+void SetTwoCores(TwoCores two_cores);
+
+// Whether the bottom screen says what takes the time while a game runs.
+bool ShowsDetails();
+void SetShowsDetails(bool shows_details);
+
+// The range of the virtual CPU's clock, in percent of the real console's.
+constexpr int MIN_CPU_CLOCK = 10;
+constexpr int MAX_CPU_CLOCK = 100;
+
+std::string CoversDir();
+
+// None of these save: call Save() afterwards.
 // The virtual CPU clock in percent, kept separately for GameCube and Wii games.
 int GetCPUClock(bool wii);
 void SetCPUClock(bool wii, int percent);
@@ -88,18 +118,7 @@ void ApplyScreenSize();
 bool GetVISkip();
 void SetVISkip(bool on);
 
-// Puts everything in the settings menu back. The controls stay.
+// Puts everything in the settings menu back and saves. The controls stay.
 void ResetToDefaults();
 
-// The renderer: 0 = 3DS GPU, 1 = 3DS GPU with the vertices on the CPU (slower, in case something
-// looks wrong), 2 = software.
-int GetRendererChoice();
-void SetRendererChoice(int choice);
-
-// How the game and the video thread share the two cores: 0 = at the same time for all games, and
-// the game may start its next frame while the last one is still being drawn, 1 = it waits for the
-// video thread at the end of each frame, 2 = at the same time only for the games that Dolphin's own
-// game settings allow it for.
-int GetDualCoreChoice();
-void SetDualCoreChoice(int choice);
 }  // namespace Dolphin3DS::Settings

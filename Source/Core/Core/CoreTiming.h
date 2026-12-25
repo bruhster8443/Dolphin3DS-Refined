@@ -28,6 +28,9 @@
 #include "Common/SPSCQueue.h"
 #include "Common/Timer.h"
 #include "Core/CPUThreadConfigCallback.h"
+#ifdef __3DS__
+#include "Core/PowerPC/JitArm11/SampleClock.h"
+#endif
 
 class PointerWrap;
 
@@ -55,6 +58,9 @@ struct EventType
 {
   TimedCallback callback;
   const std::string* name;
+#ifdef __3DS__
+  u32 count = 0;  // since DescribeEventCounts() was called the last time
+#endif
 };
 
 struct Event
@@ -133,6 +139,10 @@ public:
   void Advance();
   void MoveEvents();
 
+  // For JITs, at the end of a timing slice: starts the next one if no event is due, and nothing
+  // else has to be looked at. That takes far less time than Advance().
+  bool TryStartNextSlice();
+
   // Pretend that the main CPU has executed enough cycles to reach the next event.
   void Idle();
   void TraceIdle();
@@ -143,6 +153,10 @@ public:
   void LogPendingEvents() const;
 
   std::string GetScheduledEventsSummary() const;
+#ifdef __3DS__
+  // How often each event has happened since the last call of this, the most frequent ones first.
+  std::string DescribeEventCounts();
+#endif
 
   void AdjustEventQueueTimes(u32 new_ppc_clock, u32 old_ppc_clock);
 
@@ -159,6 +173,9 @@ public:
 
   // Directly accessed by the JIT.
   Globals& GetGlobals() { return m_globals; }
+#ifdef __3DS__
+  const SampleClock& GetSampleClock() const { return m_sample_clock; }
+#endif
 
   // Throttle the CPU to the specified target cycle.
   void Throttle(const s64 target_cycle);
@@ -196,6 +213,10 @@ private:
   Common::SPSCQueue<Event> m_ts_queue;
 
   float m_last_oc_factor = 0.0f;
+
+#ifdef __3DS__
+  SampleClock m_sample_clock;  // for the JIT's profile
+#endif
 
   s64 m_idled_cycles = 0;
   s64 m_last_idle_end = 0;

@@ -52,8 +52,11 @@ constexpr Cond FloatCondition(u32 bit, s8 or_bit)
 // jumps in behind it. The flags then only say whether that's zero or negative.
 bool JitArm11::SetFlagsWithLastResult(u32 guest)
 {
-  const u64 bit = LiveGuest(guest);
-  if (m_return_point == GetCodePtr() || (m_regs.loaded & bit) == 0)
+  if ((m_regs.loaded & LiveGuest(guest)) == 0)
+    return false;
+  // (This may be what computes it.)
+  const Reg reg = ReadGuest(guest, R0);
+  if (m_return_point == GetCodePtr())
     return false;
   u8* const location = GetWritableCodePtr() - sizeof(u32);
   u32 instruction;
@@ -61,7 +64,7 @@ bool JitArm11::SetFlagsWithLastResult(u32 guest)
   // A data processing instruction: not a load or store, a multiply, a compare or CLZ.
   if ((instruction >> 28) != CC_AL || (instruction & 0x0C000000) != 0 ||
       (instruction & 0x02000090) == 0x90 || (instruction & 0x01800000) == 0x01000000 ||
-      ((instruction >> 12) & 15) != CACHE_REGS[m_regs.host[guest]])
+      ((instruction >> 12) & 15) != static_cast<u32>(reg))
   {
     return false;
   }
@@ -328,7 +331,10 @@ bool JitArm11::CompileBranch(UGeckoInstruction inst)
       return true;
     }
     if (inst.LK)
+    {
+      EmitDrawCallCheck(op.branchTo, pc + 4, cycles);
       FinishConstant(GUEST_LR, pc + 4);
+    }
     if (op.branchAction == PPCAnalyst::BranchAction::Follow)
       return true;
     EmitTakenBranch(op, cycles);
@@ -685,7 +691,7 @@ bool JitArm11::CompileSystemRegister(UGeckoInstruction inst)
     if (m_info->restores_return_address)
       FinishConstant(GUEST_LR, m_followed_calls[m_info->call].return_address);
     else
-      CopyGuestToGuest(read ? inst.RD : guest, read ? guest : inst.RD);
+      CopyGuest(read ? inst.RD : guest, read ? guest : inst.RD);
     return true;
   }
   if (spr > 1023 || SPROffset(spr) >= 4096)
@@ -724,6 +730,13 @@ bool JitArm11::IsSupervisorMode() const
   return m_ppc_state.msr.PR == 0;
 }
 
+// Whether blocks may go on after an mtmsr that changes nothing but EE. CompileMtmsr mustn't refuse
+// it then.
+bool JitArm11::CanPassInterruptSwitches() const
+{
+  return !bJITOff && !bJITSystemRegistersOff && IsSupervisorMode();
+}
+
 bool JitArm11::CompileMfmsr(UGeckoInstruction inst)
 {
   if (!IsSupervisorMode())
@@ -736,8 +749,36 @@ bool JitArm11::CompileMfmsr(UGeckoInstruction inst)
 }
 
 // OSDisableInterrupts and OSRestoreInterrupts, called all the time, change nothing but EE.
+void JitArm11::EmitInterruptSwitch(UGeckoInstruction inst)
+{
+  const u32 next_pc = js.op->address + 4;
+  const u32 cycles = js.downcountAmount;
+  const Reg value = ReadGuest(inst.RS, R0);
+  REV(R3, value);
+  STR(R3, PPC_REG, PPCSTATE_OFF(msr));
+  if (js.op->turnsInterruptsOff)
+    return;
+
+  // With interrupts on, pending exceptions are taken here.
+  UReg_MSR ee{};
+  ee.EE = 1;
+  TST(value, Operand2::Imm(ee.Hex));
+  LDR(R2, PPC_REG, PPCSTATE_OFF(Exceptions), CC_NE);
+  CMP(R2, Operand2::Imm(0), CC_NE);
+  const SlowBranch pending = BranchToSlow(CC_NE);
+  AddFarCode(pending.branch, [this, regs = pending.regs, compares = m_compares, next_pc, cycles] {
+    EmitPendingCompares(compares, regs);
+    EmitExceptionExit(regs, next_pc, cycles);
+  });
+}
+
 bool JitArm11::CompileMtmsr(UGeckoInstruction inst)
 {
+  if (!js.op->canEndBlock)
+  {
+    EmitInterruptSwitch(inst);
+    return true;
+  }
   if (!IsSupervisorMode() || js.op->branchAction != PPCAnalyst::BranchAction::Normal)
     return false;
 
@@ -766,7 +807,7 @@ bool JitArm11::CompileMtmsr(UGeckoInstruction inst)
     StorePC(pc, pc + 4);
     EmitInterpreterCall(inst, info);
     EmitSubtractCycles(cycles);
-    B(m_dispatch_npc);
+    BL(m_dispatch_npc);
   };
   AddFarCode(other_bits.branch, [interpret, regs = other_bits.regs] { interpret(regs); });
   AddFarCode(pending.branch, [interpret, regs = pending.regs] { interpret(regs); });

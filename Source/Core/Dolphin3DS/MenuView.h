@@ -64,6 +64,8 @@ public:
     double speed = -1;  // percent
     int free_mb = -1;
     double game_seconds = -1;
+    std::string boost;    // "On 23%" and the like; empty: not shown
+    std::string message;  // what Dolphin is doing, or what is wrong; may be empty
   };
 
   struct Input
@@ -111,6 +113,12 @@ public:
   // A line in the settings, until the next input.
   void SetNotice(std::string notice);
   int Cursor() const { return m_cursor; }
+  void SetCursor(int cursor)
+  {
+    m_cursor = 0;
+    m_first = 0;
+    MoveCursor(cursor);
+  }
   // The selector's list of choices is over the settings.
   bool IsChoosing() const { return m_popup >= 0; }
   // Call when the menu gets the screen back: it forgets a touch in progress, waits for the screen

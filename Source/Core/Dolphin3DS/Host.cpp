@@ -26,7 +26,6 @@ void Host_PPCBreakpointsChanged()
 
 bool Host_UIBlocksControllerState()
 {
-  // The bottom-screen menu takes over the buttons while it is open.
   return Dolphin3DS::Frontend::IsMenuOpen();
 }
 
@@ -38,7 +37,6 @@ void Host_Message(const HostMessageID id)
 
 void Host_UpdateTitle(const std::string& title)
 {
-  Dolphin3DS::Frontend::SetStatusLine(title);
 }
 
 void Host_UpdateDisasmDialog()

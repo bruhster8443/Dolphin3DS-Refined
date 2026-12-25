@@ -754,65 +754,105 @@ static bool DoesBranchUseCtr(CodeOp* code)
     return false;
 }
 
+namespace
+{
+// Very basic algorithm to detect busy wait loops:
+//   * It loops to itself and does not contain any other branches.
+//   * It does not write to memory.
+//   * It only reads from registers it wrote to earlier in the loop, or it
+//     does not write to these registers.
+//
+// Would benefit a lot from basic inlining support - a lot of the most
+// used busy loops are DSP register interactions, which are bl/cmp/bne
+// (with the bl target a pure function that follows the above rules). We
+// don't detect these at the moment. (AnalyzeUsualPath does, as such a function is in its blocks.)
+class BusyWaitRules
+{
+public:
+  // Whether a busy wait loop may go on with this instruction.
+  bool Allow(CodeOp* op)
+  {
+    const bool is_conditional = m_conditional != 0;
+    if (is_conditional)
+      --m_conditional;
+
+    if (op->opinfo->type == OpType::Branch)
+    {
+      if (op->branchAction == BranchAction::Skip || op->branchAction == BranchAction::SkipElse)
+        m_conditional = op->skipCount;
+      return !DoesBranchUseCtr(op);
+    }
+    // A `nop` is actually a `ori r0, r0, 0`, which would violate the rules (unless `r0` was written
+    // earlier).
+    if (op->inst.hex == 0x60000000)
+      return true;
+    // In the future, some subsets of other instruction types might get
+    // supported. Right now, only try loops that have this very
+    // restricted instruction set.
+    if (op->opinfo->type != OpType::Integer && op->opinfo->type != OpType::Load)
+      return false;
+
+    for (int reg : op->regsIn)
+    {
+      if (reg != -1 && !m_written_regs[reg])
+        m_write_disallowed_regs[reg] = true;
+    }
+    for (int reg : op->regsOut)
+    {
+      if (reg == -1)
+        continue;
+      if (m_write_disallowed_regs[reg])
+        return false;
+      // If the instruction may be skipped, the register can still have its old value.
+      if (!is_conditional)
+        m_written_regs[reg] = true;
+    }
+    return true;
+  }
+
+private:
+  std::bitset<32> m_write_disallowed_regs;
+  std::bitset<32> m_written_regs;
+  // How many of the next instructions may be skipped.
+  u32 m_conditional = 0;
+};
+}  // namespace
+
 bool PPCAnalyzer::IsBusyWaitLoop(CodeBlock* block, CodeOp* code, size_t instructions) const
 {
-  // Very basic algorithm to detect busy wait loops:
-  //   * It loops to itself and does not contain any other branches.
-  //   * It does not write to memory.
-  //   * It only reads from registers it wrote to earlier in the loop, or it
-  //     does not write to these registers.
-  //
-  // Would benefit a lot from basic inlining support - a lot of the most
-  // used busy loops are DSP register interactions, which are bl/cmp/bne
-  // (with the bl target a pure function that follows the above rules). We
-  // don't detect these at the moment.
-  std::bitset<32> write_disallowed_regs;
-  std::bitset<32> written_regs;
+  if (code[instructions].branchTo != block->m_address)
+    return false;
+  BusyWaitRules rules;
   for (size_t i = 0; i <= instructions; ++i)
   {
     if (!m_finds_register_use)
       SetGPRUse(&code[i]);
-    if (code[i].opinfo->type == OpType::Branch)
-    {
-      if (DoesBranchUseCtr(&code[i]))
-        return false;
-      if (code[i].branchTo == block->m_address && i == instructions)
-        return true;
-    }
-    // A `nop` is actually a `ori r0, r0, 0`, which would violate the rules (unless `r0` was written
-    // earlier).
-    else if (code[i].inst.hex == 0x60000000)
-    {
-      continue;
-    }
-    else if (code[i].opinfo->type != OpType::Integer && code[i].opinfo->type != OpType::Load)
-    {
-      // In the future, some subsets of other instruction types might get
-      // supported. Right now, only try loops that have this very
-      // restricted instruction set.
+    if (!rules.Allow(&code[i]))
       return false;
-    }
-    else
-    {
-      for (int reg : code[i].regsIn)
-      {
-        if (reg == -1)
-          continue;
-        if (written_regs[reg])
-          continue;
-        write_disallowed_regs[reg] = true;
-      }
-      for (int reg : code[i].regsOut)
-      {
-        if (reg == -1)
-          continue;
-        if (write_disallowed_regs[reg])
-          return false;
-        written_regs[reg] = true;
-      }
-    }
   }
-  return false;
+  return code[instructions].opinfo->type == OpType::Branch;
+}
+
+std::optional<u32> PPCAnalyzer::FindStartOfBusyWait(CodeOp* code, std::span<const u8> call_of) const
+{
+  const u32 instructions = static_cast<u32>(call_of.size());
+  if (!m_finds_register_use)
+  {
+    for (CodeOp& op : std::span(code, instructions))
+      SetGPRUse(&op);
+  }
+  for (u32 start = 1; start < instructions; ++start)
+  {
+    if (call_of[start] != 0 || code[start].address == code[start - 1].address + 4)
+      continue;
+    BusyWaitRules rules;
+    u32 i = 0;
+    while (i < instructions && rules.Allow(&code[(start + i) % instructions]))
+      ++i;
+    if (i == instructions)
+      return start;
+  }
+  return std::nullopt;
 }
 
 void InstructionReader::Clear()
@@ -838,33 +878,39 @@ static bool CanCauseGatherPipeInterruptCheck(const CodeOp& op)
          op.opinfo->type == OpType::StorePS;
 }
 
-PPCAnalyzer::ShortSkip PPCAnalyzer::FindShortSkip(const CodeOp& branch, u32 block_start) const
+bool PPCAnalyzer::ShortSkip::IsPartOfPath(bool is_sure, bool is_taken) const
 {
-  const UGeckoInstruction inst = branch.inst;
+  const u32 left_out = is_taken ? count : else_count;
+  return count != 0 && !(is_sure && left_out > MAX_RARE_INSTRUCTIONS);
+}
+
+PPCAnalyzer::ShortSkip PPCAnalyzer::FindShortSkip(UGeckoInstruction inst, u32 address,
+                                                  u32 block_start) const
+{
   if (!m_can_run_conditionally || inst.OPCD != 16 || inst.LK ||
       (inst.BO & BO_DONT_DECREMENT_FLAG) == 0 || (inst.BO & BO_DONT_CHECK_CONDITION) != 0)
   {
     return {};
   }
 
-  // Goes on from the address as long as the instructions can run conditionally.
+  // Goes on from the place as long as the instructions can run conditionally.
   UGeckoInstruction last;
-  const auto find_end = [&](u32 address, u32 end) {
-    for (; address != end; address += 4)
+  const auto find_end = [&](u32 place, u32 end) {
+    for (; place != end; place += 4)
     {
-      const auto result = m_reader.Read(address);
+      const auto result = m_reader.Read(place);
       last = result.hex;
-      if (!result.valid || !m_can_run_conditionally(last) || address == block_start ||
-          HLE::GetHookByAddress(address) != 0)
+      if (!result.valid || !m_can_run_conditionally(last) || place == block_start ||
+          HLE::GetHookByAddress(place) != 0)
       {
         break;
       }
     }
-    return address;
+    return place;
   };
 
-  const u32 start = branch.address + 4;
-  const u32 target = branch.branchTo;
+  const u32 start = address + 4;
+  const u32 target = EvaluateBranchTarget(inst, address);
   if (target <= start || target > start + (MAX_SKIPPED_INSTRUCTIONS + 1) * 4)
     return {};
   const u8 count = static_cast<u8>((target - start) / 4);
@@ -888,11 +934,14 @@ PPCAnalyzer::ShortSkip PPCAnalyzer::FindShortSkip(const CodeOp& branch, u32 bloc
 }
 
 // Most blocks aren't in short loops. This finds out quickly: somewhere, a loop has to jump back
-// over its start, or to it.
+// over its start, or to it. That can't be after the end of the function.
 bool PPCAnalyzer::CanBeInLoop(u32 start) const
 {
   constexpr u32 MAX_SIZE = MAX_LOOP_INSTRUCTIONS * sizeof(UGeckoInstruction);
   constexpr u32 LINE_SIZE = InstructionReader::LINE_SIZE;
+  constexpr u32 BLR = 0x4E800020;
+  constexpr u32 BCTR = 0x4E800420;
+  u32 last_target = start;  // of the branches so far
   for (u32 offset = 0; offset < MAX_SIZE;)
   {
     const InstructionReader::Line& line = m_reader.ReadLine(start + offset);
@@ -905,11 +954,19 @@ bool PPCAnalyzer::CanBeInLoop(u32 start) const
       const UGeckoInstruction inst =
           line.instructions[address % LINE_SIZE / sizeof(UGeckoInstruction)];
       // Opcodes 16 and 18 (bc and b) differ in one bit. No LK.
-      if ((inst.hex & 0xF4000001) != 0x40000000)
-        continue;
-      const u32 target = EvaluateBranchTarget(inst, address);
-      if (target <= start && start - target < MAX_SIZE)
-        return true;
+      const bool is_branch = (inst.hex & 0xF4000001) == 0x40000000;
+      if (is_branch)
+      {
+        const u32 target = EvaluateBranchTarget(inst, address);
+        if (target <= start && start - target < MAX_SIZE)
+          return true;
+        last_target = std::max(last_target, target);
+      }
+      if ((is_branch ? inst.OPCD == 18 : inst.hex == BLR || inst.hex == BCTR) &&
+          last_target <= address)
+      {
+        return false;
+      }
     }
   }
   return false;
@@ -1052,6 +1109,7 @@ void PPCAnalyzer::BeginBlock(u32 address, CodeBlock* block) const
   // Reset our block state
   block->m_broken = false;
   block->m_memory_exception = false;
+  block->m_leads_to_busy_wait = false;
   block->m_num_instructions = 0;
   block->m_gqr_used = BitSet8(0);
   block->m_physical_addresses.clear();
@@ -1446,7 +1504,7 @@ u32 PPCAnalyzer::Analyze(u32 address, CodeBlock* block, CodeBuffer* buffer,
           ((inst.BO & BO_DONT_DECREMENT_FLAG) == 0 || (inst.BO & BO_DONT_CHECK_CONDITION) == 0))
       {
         // bcx with conditional branch
-        const ShortSkip skip = FindShortSkip(code[i], block->m_address);
+        const ShortSkip skip = FindShortSkip(code[i].inst, address, block->m_address);
         if (skip.count != 0 && i + skip.count + skip.else_count < block_size)
         {
           code[i].branchAction = BranchAction::Skip;
@@ -1596,6 +1654,55 @@ void ReturnTracker::Update(UGeckoInstruction inst, u32 written_gprs)
     m_saved_addresses |= 1U << inst.RD;
 }
 
+bool InterruptSwitchFinder::IsSwitch(UGeckoInstruction inst) const
+{
+  return inst.OPCD == 31 && inst.SUBOP10 == 146 && ((m_copies >> inst.RS) & 1) != 0;  // mtmsr
+}
+
+void InterruptSwitchFinder::Update(UGeckoInstruction inst, u32 written_gprs)
+{
+  UReg_MSR ee{};
+  ee.EE = 1;
+  bool is_copy = ((m_copies >> inst.RS) & 1) != 0;
+  bool is_off = ((m_off >> inst.RS) & 1) != 0;
+  if (inst.OPCD == 31 && inst.SUBOP10 == 83)  // mfmsr
+  {
+    is_copy = true;
+    is_off = false;
+  }
+  else if (inst.OPCD == 31 && inst.SUBOP10 == 444)  // or: this may be a mr
+  {
+    is_copy = is_copy && inst.RS == inst.RB;
+  }
+  else if (inst.OPCD == 24)  // ori
+  {
+    is_copy = is_copy && (inst.UIMM & ~ee.Hex) == 0;
+    is_off = is_off && inst.UIMM == 0;
+  }
+  else if (inst.OPCD == 21)  // rlwinm
+  {
+    const u32 mask = MakeRotationMask(inst.MB, inst.ME);
+    is_copy = is_copy && inst.SH == 0 && (mask | ee.Hex) == ~0U;
+    is_off = is_off || (mask & ee.Hex) == 0;
+  }
+  else
+  {
+    is_copy = false;
+  }
+  m_copies &= ~written_gprs;
+  m_off &= ~written_gprs;
+  if (is_copy)
+    m_copies |= written_gprs;
+  if (is_copy && is_off)
+    m_off |= written_gprs;
+}
+
+void InterruptSwitchFinder::Join(const InterruptSwitchFinder& other)
+{
+  m_copies &= other.m_copies;
+  m_off &= other.m_off;
+}
+
 namespace
 {
 bool DecrementsCounter(UGeckoInstruction inst)
@@ -1655,6 +1762,7 @@ PPCAnalyzer::UsualPath PPCAnalyzer::FindUsualPath(u32 start, u32 max_instruction
   UsualPath path;
   Common::SmallVector<u32, MAX_USUAL_PATH> addresses;
   ReturnTracker returns;
+  InterruptSwitchFinder switches;
   u32 address = start;
   while (path.instructions < max_instructions)
   {
@@ -1692,7 +1800,13 @@ PPCAnalyzer::UsualPath PPCAnalyzer::FindUsualPath(u32 start, u32 max_instruction
     else if ((inst.OPCD == 16 && !inst.LK) || IsReturn(inst))
     {
       const std::optional<BranchHistory::Guess> guess = rules.history.Find(address);
-      if (IsAlwaysTaken(inst) || (guess && guess->next != next))
+      const bool is_taken = IsAlwaysTaken(inst) || (guess && guess->next != next);
+      if (!IsAlwaysTaken(inst) &&
+          !FindShortSkip(inst, address, start).IsPartOfPath(guess && guess->is_sure, is_taken))
+      {
+        path.in_a_row = std::min(path.in_a_row, guess ? guess->in_a_row : 0);
+      }
+      if (is_taken)
       {
         if (inst.OPCD == 16)
         {
@@ -1704,13 +1818,15 @@ PPCAnalyzer::UsualPath PPCAnalyzer::FindUsualPath(u32 start, u32 max_instruction
         return path;
       }
     }
-    else if (inst.OPCD == 16 || (InstructionCanEndBlock(inst, opinfo) && !IsTrap(inst)))
+    else if (inst.OPCD == 16 || (InstructionCanEndBlock(inst, opinfo) && !IsTrap(inst) &&
+                                 !(rules.passes_interrupt_switches && switches.IsSwitch(inst))))
     {
       return path;
     }
     else
     {
       UpdateReturns(&returns, rules, inst, opinfo);
+      switches.Update(inst, GetWrittenGPRs(inst, opinfo));
     }
     address = next;
   }
@@ -1732,6 +1848,37 @@ std::optional<u32> PPCAnalyzer::GetCallLength(u32 function, u32 caller, u32 max_
   return path.instructions;
 }
 
+// How many rounds of a loop go into a block, one behind the other. Every jump back has a price (the
+// jump itself, the check whether the time slice is over, and pointers that have to move on), but
+// more code also takes more room in the instruction cache, so it has to be a short loop that goes
+// around often.
+u32 PPCAnalyzer::GetRoundsPerBlock(const UsualPath& path)
+{
+  constexpr u32 MIN_IN_A_ROW = 16;
+  constexpr u32 MAX_ROUNDS = 4;
+  constexpr u32 MAX_INSTRUCTIONS = 32;
+  if (path.end != UsualPath::End::Loops || path.in_a_row < MIN_IN_A_ROW)
+    return 1;
+  return std::clamp(MAX_INSTRUCTIONS / path.instructions, 1U, MAX_ROUNDS);
+}
+
+bool PPCAnalyzer::IsCacheLoop(std::span<const CodeOp> code)
+{
+  if (code.size() != 3 || code[2].branchTo != code[0].address)
+    return false;
+
+  constexpr u32 LINE_SIZE = 32;
+  constexpr u32 BDNZ_MASK = BO_DONT_CHECK_CONDITION | BO_DONT_DECREMENT_FLAG | BO_BRANCH_IF_CTR_0;
+  const UGeckoInstruction first = code[0].inst;
+  const UGeckoInstruction second = code[1].inst;
+  const UGeckoInstruction last = code[2].inst;
+  const bool is_for_cache =
+      first.OPCD == 31 && (first.SUBOP10 == 86 || first.SUBOP10 == 54 || first.SUBOP10 == 470);
+  return is_for_cache && first.RA == 0 && first.RB != 0 && second.OPCD == 14 &&
+         second.RA == first.RB && second.RD == first.RB && second.SIMM_16 == LINE_SIZE &&
+         last.OPCD == 16 && !last.LK && (last.BO & BDNZ_MASK) == BO_DONT_CHECK_CONDITION;
+}
+
 u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buffer,
                                   const PathRules& rules) const
 {
@@ -1745,6 +1892,8 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
   // The jump to the end of the else part, and the end, of the short skip that was found last.
   u32 skip_else = 0;
   u32 skip_end = 0;
+  InterruptSwitchFinder switches;
+  InterruptSwitchFinder switches_without;  // if that skip's branch goes the other way
   // Which of the calls each instruction belongs to (0: none), and those that haven't returned yet.
   Common::SmallVector<u8, MAX_USUAL_PATH + 2 * MAX_SKIPPED_INSTRUCTIONS + 1> call_of;
   std::array<u8, ReturnTracker::MAX_DEPTH + 1> calls{};
@@ -1752,12 +1901,19 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
 
   // Short loops can be found without a history.
   const LoopPath loop = FindLoopPath(address);
-  const bool goes_around =
-      !loop.addresses.empty() ||
-      FindUsualPath(address, MAX_USUAL_PATH, rules, ReturnTracker::MAX_DEPTH).end ==
-          UsualPath::End::Loops;
+  const UsualPath path = FindUsualPath(address, MAX_USUAL_PATH, rules, ReturnTracker::MAX_DEPTH);
+  const bool goes_around = !loop.addresses.empty() || path.end == UsualPath::End::Loops;
+  u32 rounds_left = GetRoundsPerBlock(path) - 1;
+  u32 round_start = 0;
   // Where another path that isn't rare may join. That ends the block, unless it goes around.
   Common::SmallVector<u32, MAX_JOINS> joins;
+
+  const auto end_before = [&](u32 instruction) {
+    for (const CodeOp& op : std::span(code, count).subspan(instruction))
+      block->m_stats->numCycles -= op.opinfo->num_cycles;
+    count = instruction;
+    address = code[instruction].address;
+  };
 
   while (!found_exit && (count < MAX_USUAL_PATH || count < skip_end))
   {
@@ -1765,7 +1921,21 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
     if (count != 0 && count >= skip_end)
     {
       if (address == block->m_address && call == 0)
-        break;
+      {
+        if (round_start == 0)
+        {
+          if (const std::optional<u32> start = FindStartOfBusyWait(code, call_of))
+          {
+            end_before(*start);
+            block->m_leads_to_busy_wait = true;
+            break;
+          }
+        }
+        if (rounds_left == 0)
+          break;
+        --rounds_left;
+        round_start = count;
+      }
       if (!goes_around && count >= m_join_threshold &&
           (std::ranges::contains(joins, address) ||
            (call == 0 && rules.other_starts.contains(address))))
@@ -1773,19 +1943,14 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
         break;
       }
       // Another loop gets a block of its own. This one ends there, if that's worth a block.
-      const CodeOp* start = std::find_if(code, code + count, [&](const CodeOp& op) {
+      const CodeOp* start = std::find_if(code + round_start, code + count, [&](const CodeOp& op) {
         return op.address == address && call_of[&op - code] == call;
       });
       if (start != code + count)
       {
         start = FindStartOfPiece(code, start);
         if (start >= code + MIN_BLOCK_BEFORE_LOOP)
-        {
-          for (const CodeOp* op = start; op != code + count; ++op)
-            block->m_stats->numCycles -= op->opinfo->num_cycles;
-          count = static_cast<u32>(start - code);
-          address = start->address;
-        }
+          end_before(static_cast<u32>(start - code));
         break;
       }
     }
@@ -1809,20 +1974,24 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
     {
       op.branchAction = BranchAction::SkipElse;
       op.skipCount = static_cast<u8>(skip_end - skip_else - 1);
+      std::swap(switches, switches_without);
       address = next;
       continue;
     }
+    if (index != 0 && index == skip_end)
+      switches.Join(switches_without);
 
     if (inst.OPCD == 18 || (inst.OPCD == 16 && IsAlwaysTaken(inst)))
     {
       // Code that wants to know its own address "calls" the next instruction. Nothing returns
       // there.
       const bool is_call = inst.LK && op.branchTo != next;
+      const bool is_idle = op.branchTo == block->m_address && IsBusyWaitLoop(block, code, index);
       const bool is_followed =
           is_call ? count < MAX_USUAL_PATH &&
                         GetCallLength(op.branchTo, address, MAX_USUAL_PATH - count, rules,
                                       ReturnTracker::MAX_DEPTH - returns.GetDepth()) :
-                    op.branchTo != block->m_address;
+                    op.branchTo != block->m_address || (rounds_left != 0 && call == 0 && !is_idle);
       if (is_followed)
       {
         op.branchAction = BranchAction::Follow;
@@ -1838,7 +2007,7 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
         address = op.branchTo;
         continue;
       }
-      if (op.branchTo == block->m_address && IsBusyWaitLoop(block, code, index))
+      if (is_idle)
         op.branchAction = BranchAction::IdleLoop;
       found_exit = true;
     }
@@ -1848,28 +2017,33 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
       const bool is_sure = guess && guess->is_sure;
       const bool is_taken =
           guess ? guess->next != next : std::ranges::contains(loop.followed, address);
-      const ShortSkip skip = FindShortSkip(op, block->m_address);
-      // Leaving out a few instructions that hardly ever run is worth an exit.
-      const u32 skipped = is_taken ? skip.count : skip.else_count;
-      if (skip.count != 0 && !(is_sure && skipped > MAX_RARE_INSTRUCTIONS))
+      const ShortSkip skip = FindShortSkip(inst, address, block->m_address);
+      if (skip.IsPartOfPath(is_sure, is_taken))
       {
         op.branchAction = BranchAction::Skip;
         op.skipCount = skip.count;
         skip_else = skip.else_count != 0 ? index + skip.count : 0;
         skip_end = index + 1 + skip.count + skip.else_count;
+        switches_without = switches;
       }
-      else if (op.branchTo == block->m_address)
+      else if (op.branchTo == block->m_address && IsBusyWaitLoop(block, code, index))
       {
-        // The JIT goes around from here. The block goes on where that ends.
-        if (IsBusyWaitLoop(block, code, index))
-          op.branchAction = BranchAction::IdleLoop;
+        op.branchAction = BranchAction::IdleLoop;
+      }
+      else if (IsCacheLoop(std::span(code, count)))
+      {
+        // The JIT runs all the rounds at once.
+        found_exit = true;
       }
       else
       {
         if (!is_sure && op.branchTo > address && joins.size() < MAX_JOINS)
           joins.push_back(op.branchTo);
+        // After the last round, the JIT goes around from here. The block goes on where that ends.
+        const bool is_followed =
+            is_taken && (op.branchTo != block->m_address || (rounds_left != 0 && call == 0));
         // (Leaving the block on two conditions at once isn't worth it.)
-        if (is_taken && !(DecrementsCounter(inst) && ChecksCondition(inst)))
+        if (is_followed && !(DecrementsCounter(inst) && ChecksCondition(inst)))
         {
           op.branchAction = BranchAction::FollowConditional;
           address = op.branchTo;
@@ -1905,7 +2079,13 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
     else
     {
       UpdateReturns(&returns, rules, inst, op.opinfo);
-      found_exit = InstructionCanEndBlock(op) && !IsTrap(inst);
+      if (rules.passes_interrupt_switches && switches.IsSwitch(inst))
+      {
+        op.canEndBlock = false;
+        op.turnsInterruptsOff = switches.TurnsOff(inst);
+      }
+      switches.Update(inst, GetWrittenGPRs(inst, op.opinfo));
+      found_exit = op.canEndBlock && !IsTrap(inst);
     }
     address = next;
   }

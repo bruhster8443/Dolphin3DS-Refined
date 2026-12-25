@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <chrono>
@@ -12,12 +13,11 @@
 #include <memory>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Common/FlatRangeSet.h"
 #include "Common/LazyMemoryRegionBitSet.h"
-#include "Common/RangeSet.h"
 #include "Core/HW/Memmap.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/PPCAnalyst.h"
@@ -52,6 +52,31 @@ struct JitBlockData
   // This tracks the position of this block within the fast block cache.
   // We only allow each block to have one map entry.
   size_t fast_block_map_index;
+
+#ifdef __3DS__
+  // JitArm11: the FPRs that the entry checks the format of, those of them that have to be doubles,
+  // and where the code after the check starts.
+  u32 checked_fprs = 0;
+  u32 double_fprs = 0;
+  // Those that instructions for singles compute with, if they have to be singles, and if not. The
+  // exact ones are also used in other ways, and have to keep all of their bits.
+  u32 single_operands = 0;
+  u32 double_operands = 0;
+  u32 exact_operands = 0;
+  u8* checked_entry = nullptr;
+  bool loops = false;
+
+  // JitArm11: for using the block again (see JitArm11_KeptBlocks.cpp). The checksum is that of the
+  // code at physical_addresses.
+  bool is_hot = false;
+  bool can_be_kept = false;
+  bool is_kept = false;  // it isn't in use, and may never be again
+  bool is_redirected = false;
+  u8 unchecked_guests = 0;
+  u16 assumptions = 0;
+  u32 undefined_after_returns = 0;  // see JitArm11::GetUndefinedMask
+  u64 code_checksum = 0;
+#endif
 };
 static_assert(std::is_standard_layout_v<JitBlockData>, "JitBlockData must have a standard layout");
 
@@ -109,16 +134,13 @@ struct JitBlock : public JitBlockData
   std::vector<LinkData> linkData;
 
 #ifdef __3DS__
-  // JitArm11: the FPRs that the entry checks the format of, those of them that have to be doubles,
-  // and where the code after the check starts.
-  u32 checked_fprs = 0;
-  u32 double_fprs = 0;
-  u32 paired_fprs = 0;  // read by instructions that take singles only
-  u8* checked_entry = nullptr;
+  // JitArm11: the calls in it, and what its entries were before other code took their place.
+  std::vector<u32> calls;
+  std::array<u32, 6> entry_code{};
 #endif
 
   // This set stores all physical addresses of all occupied instructions.
-  Common::RangeSet<u32> physical_addresses;
+  Common::FlatRangeSet<u32> physical_addresses;
 
   // This is only available when debugging is enabled. It is a trimmed-down copy of the
   // PPCAnalyst::CodeBuffer used to recompile this block, including repeat instructions.
@@ -168,6 +190,9 @@ public:
   // This might return nullptr if there is no such block.
   JitBlock* GetBlockFromStartAddress(u32 em_address, CPUEmuFeatureFlags feature_flags);
 
+  // The start addresses of the blocks that can go on there directly.
+  std::vector<u32> GetSources(u32 address) const;
+
   // Get the normal entry for the block associated with the current program
   // counter. This will JIT code if necessary. (This is the reference
   // implementation; high-performance JITs will want to use a custom
@@ -181,6 +206,23 @@ public:
 
   const u32* GetBlockBitSet() const;
 #ifdef __3DS__
+  // OnCodeChange() is called as well when one of these lines is invalidated the next time, even if
+  // there are no blocks with it.
+  void WatchCode(u32 address, u32 length);
+
+  // Like Clear(), but the blocks can be kept. So can those whose code gets invalidated.
+  void SetAllAside();
+  // Of the blocks that are kept, one for this address that is_usable accepts, or nullptr.
+  JitBlock* FindKeptBlock(u32 em_address, CPUEmuFeatureFlags feature_flags,
+                          const std::function<bool(const JitBlock&)>& is_usable);
+  // Uses such a block again.
+  void ReviveBlock(JitBlock& block, bool block_link);
+  // Of an earlier session. The rest of the block is up to the caller.
+  JitBlock& AddKeptBlock(const JitBlockData& data);
+  void EraseKeptBlock(const JitBlock& block);
+  void EraseKeptBlocks() { m_kept_blocks.clear(); }
+  std::size_t GetKeptBlockCount() const { return m_kept_blocks.size(); }
+
   // The bit set begins with the lines of MEM1 and its padding. Those of MEM2 follow.
   static constexpr u32 VALID_BLOCK_MEM1_SIZE = 0x02000000;
   static constexpr u32 VALID_BLOCK_MEM2_SIZE = 0x04000000;
@@ -188,6 +230,13 @@ public:
 
 protected:
   virtual void DestroyBlock(JitBlock& block);
+  // After code was invalidated that there may have been blocks with. This is an effective address.
+  // Also after the cache was cleared, which ends every WatchCode().
+  virtual void OnCodeChange(u32 address, u32 length) {}
+#ifdef __3DS__
+  // Whether a block that can't be used now is kept. Comes before DestroyBlock().
+  virtual bool KeepBlock(JitBlock& block) { return false; }
+#endif
 
   JitBase& m_jit;
 
@@ -195,6 +244,8 @@ private:
   virtual void WriteLinkBlock(const JitBlock::LinkData& source, const JitBlock* dest) = 0;
   virtual void WriteDestroyBlock(const JitBlock& block);
 
+  // Makes the block known to all of the maps below.
+  void RegisterBlock(JitBlock& block, bool block_link);
   void LinkBlockExits(JitBlock& block);
   void LinkBlock(JitBlock& block);
   void UnlinkBlock(const JitBlock& block);
@@ -205,20 +256,49 @@ private:
   // Fast but risky block lookup based on fast_block_map.
   size_t FastLookupIndexForAddress(u32 address, u32 msr);
 
+  // Usually a few blocks. All that's done with one block gets done at once, so if it's here
+  // already, it's the last one.
+  class BlockSet : public std::vector<JitBlock*>
+  {
+  public:
+    using std::vector<JitBlock*>::erase;
+    void insert(JitBlock* block)
+    {
+      if (empty() || back() != block)
+        push_back(block);
+    }
+    void erase(const JitBlock* block)
+    {
+      if (const auto it = std::ranges::find(*this, block); it != end())
+        erase(it);
+    }
+  };
+
   // links_to hold all exit points of all valid blocks in a reverse way.
   // It is used to query all blocks which links to an address.
-  std::unordered_map<u32, std::unordered_set<JitBlock*>> links_to;  // destination_PC -> number
+  std::unordered_map<u32, BlockSet> links_to;  // destination_PC -> number
 
   // Map indexed by the physical address of the entry point.
   // This is used to query the block based on the current PC in a slow way.
-  std::multimap<u32, JitBlock> block_map;  // start_addr -> block
+#ifdef __3DS__
+  // (With thousands of blocks, each step through a tree is likely to miss the CPU's cache.)
+  using BlockMap = std::unordered_multimap<u32, JitBlock>;
+#else
+  using BlockMap = std::multimap<u32, JitBlock>;
+#endif
+  BlockMap block_map;  // start_addr -> block
+  static BlockMap::iterator FindInMap(BlockMap& map, const JitBlock& block);
+#ifdef __3DS__
+  // Blocks that aren't in use, but may be again. They're in none of the other maps.
+  BlockMap m_kept_blocks;
+#endif
 
   // Range of overlapping code indexed by a masked physical address.
   // This is used for invalidation of memory regions. The range is grouped
   // in macro blocks of each 0x100 bytes.
   static constexpr u32 BLOCK_RANGE_SIZE = 0x100;
   static constexpr u32 BLOCK_RANGE_MAP_MASK = ~(BLOCK_RANGE_SIZE - 1);
-  std::map<u32, std::unordered_set<JitBlock*>> block_range_map;
+  std::map<u32, BlockSet> block_range_map;
 
   // This bitset shows which cachelines overlap with any blocks.
   // It is used to provide a fast way to query if no icache invalidation is needed.

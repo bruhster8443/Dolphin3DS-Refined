@@ -214,16 +214,31 @@ bool Interpreter::CanRunPlainly() const
          MMCR1(m_ppc_state).Hex == 0 && !m_start_trace;
 }
 
-void Interpreter::RunUntilJump(u32 max_instructions)
+int Interpreter::RunInstruction(UGeckoInstruction inst)
+{
+  if (!CanRunPlainly())
+    return SingleStepInner();
+  m_prev_inst = inst;
+  m_ppc_state.npc = m_ppc_state.pc + sizeof(UGeckoInstruction);
+  const int cycles = PPCTables::GetOpInfo(inst, m_ppc_state.pc)->num_cycles;
+  RunInterpreterOp(*this, inst);
+  if ((m_ppc_state.Exceptions & EXCEPTION_DSI) != 0)
+    CheckExceptions();
+  UpdatePC();
+  return cycles;
+}
+
+u32 Interpreter::RunUntilJump(u32 max_instructions)
 {
   std::array<u32, 8> line;
   constexpr u32 LINE_SIZE = sizeof(line);
   constexpr u32 NO_LINE = 1;
   u32 line_address = NO_LINE;
   bool runs_plainly = false;
+  u32 address = m_ppc_state.pc;
   for (u32 i = 0; i < max_instructions; ++i)
   {
-    const u32 address = m_ppc_state.pc;
+    address = m_ppc_state.pc;
     if (Common::AlignDown(address, LINE_SIZE) != line_address)
     {
       line_address = Common::AlignDown(address, LINE_SIZE);
@@ -252,8 +267,9 @@ void Interpreter::RunUntilJump(u32 max_instructions)
         line_address = NO_LINE;
     }
     if (m_ppc_state.pc != address + sizeof(UGeckoInstruction))
-      return;
+      break;
   }
+  return address;
 }
 
 void Interpreter::SingleStep()

@@ -645,9 +645,9 @@ void MenuView::DrawGame()
       std::snprintf(buffer, sizeof(buffer), format, value);
     return std::string(buffer);
   };
-  line(11, "FPS: " + number("%.1f", m_stats.fps));
-  line(38, "Speed: " + number("%.1f", m_stats.speed) + "%");
-  line(65, "Free Memory: " + number("%.0f", m_stats.free_mb) + " MB");
+  line(10, "FPS: " + number("%.1f", m_stats.fps));
+  line(32, "Speed: " + number("%.1f", m_stats.speed) + "%");
+  line(54, "Free Memory: " + number("%.0f", m_stats.free_mb) + " MB");
 
   std::string time = "--";
   if (m_stats.game_seconds >= 0)
@@ -658,7 +658,9 @@ void MenuView::DrawGame()
                   tenths % 10);
     time = buffer;
   }
-  line(92, "Game Time: " + time);
+  line(76, "Game Time: " + time);
+  if (!m_stats.boost.empty())
+    line(98, "Boost: " + m_stats.boost);
 
   // A long title takes a second line.
   std::string title = m_game_info.title;
@@ -667,17 +669,36 @@ void MenuView::DrawGame()
     std::size_t split = title.rfind(' ', PANEL_COLUMNS);
     if (split == std::string::npos || split == 0)
       split = PANEL_COLUMNS;
-    line(113, title.substr(0, split));
+    line(120, title.substr(0, split));
     title.erase(0, split);
     title.erase(0, title.find_first_not_of(' '));
-    line(124, title);
+    line(131, title);
   }
   else
   {
-    line(118, title);
+    line(125, title);
   }
-  line(145, m_game_info.console);
-  line(172, m_game_info.game_id.empty() ? "No game ID" : m_game_info.game_id);
+  line(153, m_game_info.console);
+  line(175, m_game_info.game_id.empty() ? "No game ID" : m_game_info.game_id);
+
+  // The empty half: how to use SELECT, and what Dolphin has to say.
+  Text(4, 8, "SELECT: Boost", 18);
+  Text(4, 20, "Hold SELECT: Stop", 18);
+  std::string message = ToAscii(m_stats.message);
+  for (int y = 40; y < TOGGLE_Y - 12 && !message.empty(); y += 10)
+  {
+    constexpr std::size_t COLUMNS = 18;
+    std::size_t split = message.size();
+    if (split > COLUMNS)
+    {
+      split = message.rfind(' ', COLUMNS);
+      if (split == std::string::npos || split == 0)
+        split = COLUMNS;
+    }
+    Text(4, y, message.substr(0, split), COLUMNS);
+    message.erase(0, split);
+    message.erase(0, message.find_first_not_of(' '));
+  }
 
   Box(PANEL_X, GEAR_BOX_Y, PANEL_W, GEAR_BOX_H, PANEL);
   Gear(PANEL_X + PANEL_W / 2, GEAR_BOX_Y + GEAR_BOX_H / 2);

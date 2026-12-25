@@ -84,6 +84,29 @@ bool IsIndexedFloatAccess(UGeckoInstruction inst)
   }
 }
 
+// What the instruction gets from memory or, if that's a special register, from a GPR. Compilers
+// don't load what isn't used. If a function does, it's one that gives a thread its registers back.
+JitArm11::LiveSet GetLoads(const PPCAnalyst::CodeOp& op, const JitArm11::Effects& effects)
+{
+  JitArm11::LiveSet loads;
+  switch (op.opinfo->type)
+  {
+  case OpType::Load:
+  case OpType::LoadFP:
+  case OpType::LoadPS:
+    loads = effects.out;
+    if ((op.opinfo->flags & FL_OUT_A) != 0)
+      loads.regs &= ~JitArm11::LiveGPR(op.inst.RA);
+    break;
+  case OpType::SPR:     // mtspr
+  case OpType::System:  // mtcrf
+    loads.regs = effects.out.regs & ~JitArm11::LIVE_GPRS;
+    break;
+  default:
+    break;
+  }
+  return loads;
+}
 }  // namespace
 
 JitArm11::Effects JitArm11::GetEffects(UGeckoInstruction inst, const GekkoOPInfo* info)
@@ -93,45 +116,29 @@ JitArm11::Effects JitArm11::GetEffects(UGeckoInstruction inst, const GekkoOPInfo
     return e;
   const u64 flags = info->flags;
 
-  // GPRs.
+  // GPRs. (This looks at every instruction a few times, so the usual ones have to be quick.)
+  u32 gprs_in = 0;
+  u32 gprs_out = 0;
   if ((flags & FL_IN_A) != 0 || ((flags & FL_IN_A0) != 0 && inst.RA != 0))
-    e.in.regs |= LiveGPR(inst.RA);
+    gprs_in |= 1U << inst.RA;
   if ((flags & FL_IN_B) != 0)
-    e.in.regs |= LiveGPR(inst.RB);
+    gprs_in |= 1U << inst.RB;
   if ((flags & FL_IN_C) != 0)
-    e.in.regs |= LiveGPR(inst.RC);
+    gprs_in |= 1U << inst.RC;
   if ((flags & FL_IN_S) != 0)
-    e.in.regs |= LiveGPR(inst.RS);
+    gprs_in |= 1U << inst.RS;
   if ((flags & FL_OUT_A) != 0)
-    e.out.regs |= LiveGPR(inst.RA);
+    gprs_out |= 1U << inst.RA;
   if ((flags & FL_OUT_D) != 0)
-    e.out.regs |= LiveGPR(inst.RD);
+    gprs_out |= 1U << inst.RD;
+  e.in.regs = gprs_in;
+  e.out.regs = gprs_out;
 
-  // CR fields and the carry.
-  if ((flags & FL_READ_ALL_CR) != 0)
-    e.in.regs |= LiveCR(0) * 0xFF;
-  if ((flags & FL_READ_CRn) != 0)
-    e.in.regs |= LiveCR(inst.CRFS);
-  if ((flags & FL_READ_CR_BI) != 0 && ChecksCondition(inst))
-    e.in.regs |= LiveCR(inst.BI >> 2);
-  if ((flags & FL_SET_ALL_CR) != 0)
-    e.out.regs |= LiveCR(0) * 0xFF;
-  if ((flags & FL_SET_CRn) != 0)
-    e.out.regs |= LiveCR(inst.CRFD);
-  if ((flags & FL_SET_CR0) != 0 || ((flags & FL_RC_BIT) != 0 && inst.Rc))
-    e.out.regs |= LiveCR(0);
-  if ((flags & FL_SET_CR1) != 0 || ((flags & FL_RC_BIT_F) != 0 && inst.Rc))
-    e.out.regs |= LiveCR(1);
-  if (info->type == OpType::CR)
+  if ((flags & (FL_READ_CRx | FL_SET_CRx | FL_READ_CA | FL_SET_CA)) != 0 ||
+      ((flags & (FL_RC_BIT | FL_RC_BIT_F)) != 0 && inst.Rc) || info->type == OpType::CR)
   {
-    // These change one bit of a field, so the rest of it counts as read.
-    e.in.regs |= LiveCR(inst.CRBA >> 2) | LiveCR(inst.CRBB >> 2) | LiveCR(inst.CRBD >> 2);
-    e.out.regs |= LiveCR(inst.CRBD >> 2);
+    AddFlagEffects(inst, info, &e);
   }
-  if ((flags & FL_READ_CA) != 0)
-    e.in.regs |= LIVE_CA;
-  if ((flags & FL_SET_CA) != 0)
-    e.out.regs |= LIVE_CA;
 
   switch (inst.OPCD)
   {
@@ -215,6 +222,38 @@ JitArm11::Effects JitArm11::GetEffects(UGeckoInstruction inst, const GekkoOPInfo
 }
 
 // Which halves of the FPRs an instruction reads and overwrites.
+// The CR fields and the carry.
+void JitArm11::AddFlagEffects(UGeckoInstruction inst, const GekkoOPInfo* info, Effects* effects)
+{
+  const u64 flags = info->flags;
+  u64& in = effects->in.regs;
+  u64& out = effects->out.regs;
+  if ((flags & FL_READ_ALL_CR) != 0)
+    in |= LiveCR(0) * 0xFF;
+  if ((flags & FL_READ_CRn) != 0)
+    in |= LiveCR(inst.CRFS);
+  if ((flags & FL_READ_CR_BI) != 0 && ChecksCondition(inst))
+    in |= LiveCR(inst.BI >> 2);
+  if ((flags & FL_SET_ALL_CR) != 0)
+    out |= LiveCR(0) * 0xFF;
+  if ((flags & FL_SET_CRn) != 0)
+    out |= LiveCR(inst.CRFD);
+  if ((flags & FL_SET_CR0) != 0 || ((flags & FL_RC_BIT) != 0 && inst.Rc))
+    out |= LiveCR(0);
+  if ((flags & FL_SET_CR1) != 0 || ((flags & FL_RC_BIT_F) != 0 && inst.Rc))
+    out |= LiveCR(1);
+  if (info->type == OpType::CR)
+  {
+    // These change one bit of a field, so the rest of it counts as read.
+    in |= LiveCR(inst.CRBA >> 2) | LiveCR(inst.CRBB >> 2) | LiveCR(inst.CRBD >> 2);
+    out |= LiveCR(inst.CRBD >> 2);
+  }
+  if ((flags & FL_READ_CA) != 0)
+    in |= LIVE_CA;
+  if ((flags & FL_SET_CA) != 0)
+    out |= LIVE_CA;
+}
+
 void JitArm11::AddFloatEffects(UGeckoInstruction inst, Effects* effects)
 {
   u64& in = effects->in.fprs;
@@ -433,20 +472,31 @@ bool JitArm11::IsBaseAccess(UGeckoInstruction inst)
   return inst.RA != 0 && ((op >= 32 && op <= 57) || op == 60 || op == 61);
 }
 
-// Whether a load or store needs nothing from rA but the address (which the base cache has).
-bool JitArm11::ReadsOnlyAddress(UGeckoInstruction inst)
+// Whether a base access stores rA itself.
+bool JitArm11::ReadsBaseValue(UGeckoInstruction inst)
 {
   switch (inst.OPCD)
   {
   case 36:  // stw
+  case 37:  // stwu
   case 38:  // stb
+  case 39:  // stbu
   case 44:  // sth
-    return inst.RS != inst.RA;
+  case 45:  // sthu
+    return inst.RS == inst.RA;
   case 47:  // stmw
-    return inst.RA < inst.RS;
+    return inst.RS <= inst.RA;
   default:
-    return (inst.OPCD & 1) == 0;  // the odd ones are update forms, which also change rA
+    return false;
   }
+}
+
+// Whether a base access needs nothing from rA but the address (which the base cache has).
+bool JitArm11::ReadsOnlyAddress(UGeckoInstruction inst)
+{
+  // The odd ones are update forms, which also change rA, but for stmw.
+  const bool update = (inst.OPCD & 1) != 0 && inst.OPCD != 47;
+  return !update && !ReadsBaseValue(inst);
 }
 
 // Whether a base access is a store.
@@ -493,6 +543,45 @@ bool JitArm11::IsIndexedAccess(UGeckoInstruction inst)
   default:
     return false;
   }
+}
+
+// Whether an indexed access also changes rA.
+bool JitArm11::IsIndexedUpdate(UGeckoInstruction inst)
+{
+  if (inst.OPCD == 4)
+    return (inst.SUBOP6 & 32) != 0;
+  return (inst.SUBOP10 & 32) != 0 && inst.SUBOP10 != 1014;  // dcbz
+}
+
+// Whether an indexed access stores rS.
+bool JitArm11::IsIndexedIntegerStore(UGeckoInstruction inst)
+{
+  if (inst.OPCD != 31)
+    return false;
+  switch (inst.SUBOP10)
+  {
+  case 151:  // stwx
+  case 183:  // stwux
+  case 215:  // stbx
+  case 247:  // stbux
+  case 407:  // sthx
+  case 439:  // sthux
+  case 662:  // stwbrx
+  case 918:  // sthbrx
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Instructions whose results are as far from what they should be as their operands together: mr,
+// addi and add.
+bool JitArm11::IsCopyOrSum(UGeckoInstruction inst)
+{
+  if (inst.OPCD == 14)
+    return inst.RA != 0;
+  return inst.OPCD == 31 && !inst.Rc &&
+         (inst.SUBOP10 == 266 || (inst.SUBOP10 == 444 && inst.RS == inst.RB));
 }
 
 bool JitArm11::NeedsAlignment(UGeckoInstruction inst) const
@@ -776,9 +865,24 @@ u32 JitArm11::ExitAddress(const PPCAnalyst::CodeOp& op)
                                                                           op.branchTo;
 }
 
+// Whether the program usually takes a branch that goes back. If it hasn't been watched there,
+// that's what the instruction says to expect.
+bool JitArm11::IsWayBackUsual(const PPCAnalyst::CodeOp& op) const
+{
+  if (op.inst.OPCD != 16)
+    return true;
+  if (const auto guess = m_branch_history.Find(op.address))
+    return guess->next == op.branchTo;
+  // The CPU expects branches to lower addresses to be taken, and others not to be, unless this bit
+  // says the opposite.
+  const bool is_reversed = (op.inst.BO & 1) != 0;
+  return (op.branchTo <= op.address) != is_reversed;
+}
+
 void JitArm11::AnalyzeLoop(u32 next_pc)
 {
   m_loop_end = NO_LOOP;
+  m_round_end = NO_LOOP;
   m_loops_at_end = false;
   if (IsDebuggingEnabled() || !jo.enableBlocklink || m_op_info[0].hooked)
     return;
@@ -794,6 +898,8 @@ void JitArm11::AnalyzeLoop(u32 next_pc)
     }
     m_op_info[i].loops = true;
     m_loop_end = i;
+    if (m_round_end == NO_LOOP && !m_is_compatible && IsWayBackUsual(op))
+      m_round_end = i;
   }
   const u32 last = code_block.m_num_instructions - 1;
   if (next_pc == code_block.m_address && m_call_at_end == NO_CALL && !m_op_info[last].always_leaves)
@@ -801,6 +907,8 @@ void JitArm11::AnalyzeLoop(u32 next_pc)
     m_loops_at_end = true;
     m_loop_end = last;
   }
+  if (m_round_end == NO_LOOP)
+    m_round_end = m_loop_end;
 }
 
 void JitArm11::UpdateHints(UGeckoInstruction inst, const Effects& effects, ValueHints* hints) const
@@ -935,7 +1043,7 @@ void JitArm11::AnalyzeBases()
     if (op.skip)
       continue;
     const u32 ra = op.inst.RA;
-    const bool has_base = IsBaseAccess(op.inst);
+    const bool has_base = IsBaseAccess(op.inst) && !info.restores_return_address;
     if (has_base || IsIndexedAccess(op.inst))
     {
       const auto noted = m_access_targets.find(op.address);
@@ -975,24 +1083,53 @@ void JitArm11::AnalyzeBases()
     }
   }
 
-  // The regions' targets, and the accesses left in each region. The gather pipe's are the same for
-  // all registers.
+  // The regions' targets, and the accesses that are left through each register. The gather pipe's
+  // are the same for all registers.
   u16 pipe_uses = 0;
+  std::array<u16, 32> uses{};
   for (u32 i = code_block.m_num_instructions; i-- > 0;)
   {
+    const UGeckoInstruction inst = m_code_buffer[i].inst;
     OpInfo& info = m_op_info[i];
+    if (info.hooked)
+      uses.fill(0);
+    if (m_code_buffer[i].skip)
+      continue;
+    for (u32 written = static_cast<u32>(info.effects.out.regs & LIVE_GPRS); written != 0;
+         written &= written - 1)
+    {
+      const u32 guest = static_cast<u32>(std::countr_zero(written));
+      if (!IsBaseUpdate(inst, guest))
+        uses[guest] = 0;
+    }
     if (info.target == Target::GatherPipe)
     {
       info.base_uses = ++pipe_uses;
-      continue;
     }
-    if (info.base_region == 0)
-      continue;
-    BaseRegion& base = m_base_regions[info.base_region];
-    info.target = base.target;
-    if (IsRamArea(base.target))
-      info.base_uses = ++base.uses;
+    else if (info.base_region != 0)
+    {
+      info.target = m_base_regions[info.base_region].target;
+      if (IsRamArea(info.target))
+        info.base_uses = ++uses[inst.RA];
+    }
+    else if (IsRamArea(info.target) && CanTrap(info.target) && !IsIndexedUpdate(inst) &&
+             inst.RA != 0 && inst.RA != inst.RB)
+    {
+      info.goes_through_rb = uses[inst.RB] > uses[inst.RA];
+      info.base_uses = ++uses[info.goes_through_rb ? inst.RB : inst.RA];
+    }
   }
+}
+
+// Whether the instruction reads the guest register, and needs nothing but a host address from it.
+bool JitArm11::NeedsOnlyAddress(u32 index, u32 guest) const
+{
+  const UGeckoInstruction inst = m_code_buffer[index].inst;
+  if (IsBaseAccess(inst))
+    return inst.RA == guest && !ReadsBaseValue(inst);
+  const OpInfo& info = m_op_info[index];
+  return info.base_uses != 0 && (info.goes_through_rb ? inst.RB : inst.RA) == guest &&
+         !(IsIndexedIntegerStore(inst) && inst.RS == guest);
 }
 
 // One backward pass over the block. loop_live and loop_next_read are what the previous pass found
@@ -1110,7 +1247,7 @@ void JitArm11::AnalyzeCalls()
   m_followed_calls.clear();
   s16 call = NO_CALL;
   // The last instruction in the current function that has set LR, if that's a mtlr.
-  OpInfo* sets_lr = nullptr;
+  std::optional<u32> sets_lr;
   for (u32 i = 0; i < code_block.m_num_instructions; ++i)
   {
     const PPCAnalyst::CodeOp& op = m_code_buffer[i];
@@ -1124,25 +1261,45 @@ void JitArm11::AnalyzeCalls()
       // (So whatever that mtlr has got from the stack is what the call put into LR.)
       if (sets_lr)
       {
-        sets_lr->restores_return_address = true;
-        sets_lr->effects.in = {};
+        m_op_info[*sets_lr].restores_return_address = true;
+        if (OpInfo* const load = FindReturnAddressLoad(*sets_lr))
+        {
+          load->restores_return_address = true;
+          load->effects.in = {};
+        }
       }
       call = m_followed_calls[call].caller;
-      sets_lr = nullptr;
+      sets_lr.reset();
     }
     else if (op.inst.OPCD == 31 && op.inst.SUBOP10 == 467 && GetSPR(op.inst) == SPR_LR)  // mtspr
     {
-      sets_lr = &info;
+      sets_lr = i;
     }
     else if (op.branchAction == PPCAnalyst::BranchAction::Follow && op.inst.LK &&
              op.branchTo != op.address + 4)
     {
       m_followed_calls.push_back({.return_address = op.address + 4, .caller = call});
       call = static_cast<s16>(m_followed_calls.size() - 1);
-      sets_lr = nullptr;
+      sets_lr.reset();
     }
   }
   m_call_at_end = call;
+}
+
+// The lwz that gets the return address from the stack for this mtlr. (The register is needed until
+// then: the block may be left between the two.)
+JitArm11::OpInfo* JitArm11::FindReturnAddressLoad(u32 mtlr)
+{
+  const u64 guest = LiveGuest(m_code_buffer[mtlr].inst.RS);
+  for (u32 i = mtlr; i-- > 0 && m_op_info[i].call == m_op_info[mtlr].call;)
+  {
+    OpInfo& info = m_op_info[i];
+    if (m_code_buffer[i].skip || (info.effects.out.regs & guest) == 0)
+      continue;
+    const bool is_load = m_code_buffer[i].inst.OPCD == 32;
+    return is_load && !info.conditional && !info.hooked ? &info : nullptr;
+  }
+  return nullptr;
 }
 
 void JitArm11::AnalyzeBlock(u32 next_pc)
@@ -1151,6 +1308,10 @@ void JitArm11::AnalyzeBlock(u32 next_pc)
   if (m_op_info.size() < count)
     m_op_info.resize(count);
   m_looked_at.clear();
+  m_exits.clear();
+  m_code_ahead.clear();
+  m_changes = {};
+  m_undefined = {};
 
   u32 skip_end = 0;
   for (u32 i = 0; i < count; ++i)
@@ -1158,7 +1319,8 @@ void JitArm11::AnalyzeBlock(u32 next_pc)
     const PPCAnalyst::CodeOp& op = m_code_buffer[i];
     OpInfo& info = m_op_info[i];
     info = OpInfo{};
-    info.hooked = HLE::GetHookByAddress(op.address) != 0;
+    info.hooked = HLE::GetHookByAddress(op.address) != 0 ||
+                  m_skipper.HasFunctionCheck(op.address, sizeof(UGeckoInstruction));
     if (op.skip)
     {
       // A return that's followed doesn't read LR, but it will if the block is left before it.
@@ -1167,6 +1329,7 @@ void JitArm11::AnalyzeBlock(u32 next_pc)
       continue;
     }
     info.effects = GetEffects(op.inst, op.opinfo);
+    m_changes |= info.effects.out;
     if (op.branchAction == PPCAnalyst::BranchAction::Skip ||
         op.branchAction == PPCAnalyst::BranchAction::SkipElse)
     {
@@ -1186,14 +1349,18 @@ void JitArm11::AnalyzeBlock(u32 next_pc)
   AnalyzeCalls();
   AnalyzeLoop(next_pc);
 
-  // What's needed where the branches leave the block.
+  // What's needed where the block is left.
   PPCAnalyst::ReturnTracker returns;
+  LiveSet unused_loads;
   for (u32 i = 0; i < count; ++i)
   {
     const PPCAnalyst::CodeOp& op = m_code_buffer[i];
     OpInfo& info = m_op_info[i];
+    unused_loads &= ~(info.effects.in | info.effects.out);
+    if (!op.skip)
+      unused_loads |= GetLoads(op, info.effects);
     if (info.can_leave && !info.loops)
-      info.live_target = LiveAtExit(op, returns);
+      m_exits.push_back({i, FindCodeAtExit(op, returns), unused_loads});
     const s16 next_call = i + 1 < count ? m_op_info[i + 1].call : m_call_at_end;
     if (info.call == next_call)
       returns.Update(op.inst, static_cast<u32>(info.effects.out.regs & LIVE_GPRS));
@@ -1203,7 +1370,12 @@ void JitArm11::AnalyzeBlock(u32 next_pc)
       returns.Return();
   }
   const OpInfo& last = m_op_info[count - 1];
-  m_live_at_end = last.always_leaves || m_loops_at_end ? LiveSet{} : LiveAt(next_pc, returns);
+  if (!last.always_leaves && !m_loops_at_end)
+    m_exits.push_back({count, FindCodeAhead(next_pc, returns), unused_loads});
+  LookAhead();
+  m_live_at_end = {};
+  for (const BlockExit& exit : m_exits)
+    (exit.index == count ? m_live_at_end : m_op_info[exit.index].live_target) = LiveAt(exit);
 
   if (!jo.memcheck && !IsDebuggingEnabled())
   {

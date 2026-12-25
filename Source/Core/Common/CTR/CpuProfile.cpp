@@ -189,12 +189,8 @@ void Sample(void*)
     if (activity >= NUM_ACTIVITIES)
       continue;
     Count(s_samples[activity]);
-    if (activity == static_cast<u32>(Activity::Interpreter) ||
-        activity == static_cast<u32>(Activity::Memory) ||
-        activity == static_cast<u32>(Activity::Events))
-    {
+    if (activity != static_cast<u32>(Activity::Game))
       CountDetail(activity, detail);
-    }
   }
 }
 }  // namespace
@@ -239,6 +235,11 @@ void UpdateCounters()
 {
   s_counters_due.store(false, std::memory_order_relaxed);
   UpdateCounters(&s_counters[static_cast<size_t>(Core::EmulatedCpu)]);
+}
+
+u64 GetTicks()
+{
+  return svcGetSystemTick();
 }
 
 std::array<float, NUM_EVENTS> GetEventRates(Core core)

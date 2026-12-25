@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <string_view>
 #include <utility>
 
 #include "Common/CommonTypes.h"
@@ -79,6 +80,17 @@ enum class CpuWait : u32
 };
 constexpr u32 NUM_CPU_WAITS = 11;
 
+constexpr std::string_view GetName(CpuWait reason)
+{
+  // In the order of CpuWait.
+  constexpr std::array<std::string_view, NUM_CPU_WAITS> NAMES{
+      "last frame", "full FIFO", "in step",   "register",     "reads off",   "breakpoint",
+      "mid-frame",  "long wait", "RAM write", "changed data", "just passed",
+  };
+  const auto index = static_cast<size_t>(reason);
+  return index < NAMES.size() ? NAMES[index] : "?";
+}
+
 // How often it waited for each of them, and for how many microseconds.
 struct CpuWaits
 {
@@ -92,14 +104,15 @@ inline std::atomic<std::uint64_t> s_cpu_waiting_since{0};
 
 // How much there was to do: bytes that the emulated CPU has put into the FIFO, and in how many
 // pieces, commands from the game (in the FIFO and in display lists), frames that were drawn and
-// skipped, textures converted for the 3DS GPU, the game's draws, what they were merged into for the
-// 3DS GPU, and the corners of all their triangles.
+// skipped, textures converted for the 3DS GPU and how many tiles (8x8 texels) that were, the game's
+// draws, what they were merged into for the 3DS GPU, and the corners of all their triangles.
 inline std::atomic<std::uint32_t> s_fifo_bytes{0};
 inline std::atomic<std::uint32_t> s_fifo_pieces{0};
 inline std::atomic<std::uint32_t> s_commands{0};
 inline std::atomic<std::uint32_t> s_frames_drawn{0};
 inline std::atomic<std::uint32_t> s_frames_skipped{0};
 inline std::atomic<std::uint32_t> s_textures_converted{0};
+inline std::atomic<std::uint32_t> s_tiles_converted{0};
 inline std::atomic<std::uint32_t> s_draws{0};
 inline std::atomic<std::uint32_t> s_batches{0};
 inline std::atomic<std::uint32_t> s_vertices{0};
@@ -202,6 +215,9 @@ private:
 
 // The most frames to skip after each drawn frame (0: draw every frame). Set from any thread.
 inline std::atomic<int> s_max_skip{0};
+// If the game's drawing code is skipped too, there could always be another frame to skip. So for
+// more than one after another, each picture has to be gone after this time, in microseconds.
+inline std::atomic<u32> s_max_picture_time_us{100'000};
 
 // Frames to skip after each drawn frame, whether or not drawing holds the game back (0: leave it
 // to s_max_skip). Set from any thread.
@@ -217,8 +233,17 @@ inline bool IsSkipping()
   return s_skipping;
 }
 
+// What the emulated CPU has decided about the frame after an XFB copy, if anything: maybe it has
+// left out the game's drawing code for it (see Core/PowerPC/DrawCode/Skipper.h).
+enum class NextFrame : u32
+{
+  Undecided,
+  Draw,
+  Skip,
+};
+
 // The end of a frame.
-inline void OnXFBCopy()
+inline void OnXFBCopy(NextFrame next_frame)
 {
   Count(s_skipping ? s_frames_skipped : s_frames_drawn);
 
@@ -239,6 +264,8 @@ inline void OnXFBCopy()
 
   s_skipping = !s_auto_skip.OnFrame(now, waited, s_cpu_spare_us.load(std::memory_order_relaxed),
                                     s_max_skip.load(std::memory_order_relaxed));
+  if (next_frame != NextFrame::Undecided)
+    s_skipping = next_frame == NextFrame::Skip;
 }
 
 // XFB copies left out while skipping. The EFB still holds the last drawn frame, so the copy
