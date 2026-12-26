@@ -563,7 +563,7 @@ static void PlaceBlock(const void* begin, const void* end)
   }
   // Two rows for blocks of the usual kind and two for the hot ones, wherever the ring is.
   static u32 near_place[2]{0x50000000, 0x60000000}, far_place[2]{0x58000000, 0x68000000};
-  const bool hot = code >= g_region + g_region_size * 4 / 5;
+  const bool hot = code >= g_region + g_region_size * 3 / 4;
   static const int mode = atoi(getenv("FARSPLIT"));
   static bool moved = false;
   if (!std::exchange(moved, true))  // LAYOUT=seed: layouts differ by luck, so look at several

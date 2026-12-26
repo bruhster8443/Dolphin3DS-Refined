@@ -41,7 +41,7 @@ constexpr u32 CACHED_MEMORY = 0x80000000;
 constexpr u32 LINE_SIZE = 32;
 // A block takes about 300 bytes besides its code. If less than this is free, blocks that aren't in
 // use have to go.
-constexpr size_t MIN_FREE_MEMORY = 4 * 1024 * 1024;
+constexpr size_t MIN_FREE_MEMORY = 8 * 1024 * 1024;
 constexpr u32 BLOCKS_PER_MEMORY_CHECK = 64;
 constexpr size_t MAX_KNOWN_ASSUMPTIONS = 256;
 // How often a kept block is looked for during the first runs. (The code may still be another one.)

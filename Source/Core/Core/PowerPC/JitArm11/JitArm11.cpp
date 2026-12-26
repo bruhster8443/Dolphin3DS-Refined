@@ -321,10 +321,7 @@ bool JitArm11::Init()
       Common::ComputeCRC32(code_region, static_cast<size_t>(GetCodePtr() - code_region));
   u8* const blocks = reinterpret_cast<u8*>((reinterpret_cast<uintptr_t>(GetCodePtr()) + 63) & ~63U);
   UseRegion(blocks, size - static_cast<size_t>(blocks - code_region));
-  // The hot blocks are only a few hundred, but the usual ones are many thousands.
-  constexpr size_t HOT_PART = 5;
-  u8* const hot_blocks =
-      code_region + size - Common::AlignDown(size / HOT_PART, sizeof(BlockHeader) * 64);
+  u8* const hot_blocks = code_region + size - size / 4;
   m_usual_code = {.begin = blocks, .end = hot_blocks};
   m_hot_code = {.begin = hot_blocks, .end = code_region + size};
   m_usual_code.Reset();

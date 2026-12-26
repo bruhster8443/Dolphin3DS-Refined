@@ -43,7 +43,7 @@ namespace
 constexpr u32 MIN_NEW_BLOCKS = 200;
 constexpr u32 MIN_NEW_PERCENT = 5;
 // Has to be free after the blocks are loaded. Each of them takes about this much, besides its code.
-constexpr size_t MIN_FREE_MEMORY = 8 * 1024 * 1024;
+constexpr size_t MIN_FREE_MEMORY = 12 * 1024 * 1024;
 constexpr size_t MEMORY_PER_BLOCK = 350;
 // The 3DS's file system gets other memory for reading and writing code, as nobody says that it
 // takes executable memory.
