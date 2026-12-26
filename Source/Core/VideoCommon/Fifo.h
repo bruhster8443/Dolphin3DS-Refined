@@ -15,6 +15,7 @@
 #include "Common/Flag.h"
 #include "VideoCommon/FrameSkip.h"
 #include "VideoCommon/LateReadCheck.h"
+#include "VideoCommon/RecentCopies.h"
 
 class PointerWrap;
 
@@ -120,6 +121,11 @@ public:
   // running are from before that: with its next frame, or in the middle of a frame.
   bool IsGameAhead() const;
 
+  // For the video thread, before each copy of the EFB to a texture. IsOneTimeCopy() then says
+  // whether the game doesn't make this copy again and again, or hasn't yet.
+  void OnTextureCopy(u32 address);
+  bool IsOneTimeCopy() const { return m_is_one_time_copy; }
+
   // For the video thread, when it writes something to emulated RAM that wasn't there after the last
   // frame. If the game went ahead, it could use this memory for something else by then, so it
   // doesn't for the next few frames.
@@ -193,6 +199,7 @@ private:
   bool LetGameGoOnInMidFrame(u64 now);
   bool CanGoOnInMidFrame(u64 now);
   void OnRegisterRead();
+  bool IsNewCopyLeft();
   const u8* GetLastCommands(u32 bytes_before_end, u32 size, u8* buffer) const;
   std::optional<FinishCommand> FindFinish() const;
   std::optional<TokenCommand> FindToken(u32 bytes_before_end, u32 bytes_after) const;
@@ -289,6 +296,14 @@ private:
   LateReadCheck m_late_reads;
   u32 m_late_finish = 0;
   bool m_late_from_mid_frame = false;
+  // Where the game copies the EFB to, and whether the video thread's current copy is new there.
+  RecentCopies m_recent_copies;
+  bool m_is_one_time_copy = false;
+  // Only for the CPU thread: up to which place in the FIFO it has looked for copies, the address
+  // that the last command there has set for them, and the end of the last one to a new address.
+  std::optional<u32> m_copies_known_until;
+  std::optional<u32> m_next_copy_address;
+  std::optional<u32> m_new_copy;
   // Only for the video thread: when it ran out of commands, in microseconds, or 0 if it hasn't.
   u64 m_idle_since = 0;
 

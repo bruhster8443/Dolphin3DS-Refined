@@ -150,6 +150,7 @@ add_library(videocommon
   Present.cpp
   Present.h
   RenderState.cpp
+  RecentCopies.h
   RenderState.h
   Resources/CustomResourceManager.cpp
   Resources/CustomResourceManager.h

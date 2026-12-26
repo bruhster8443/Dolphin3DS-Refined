@@ -190,6 +190,7 @@ def tests(programs, guests, elf, scale, seed):
         program("gpu", "textures", count(5000), seeds[0]),
         program("gpu", "changes", count(150), seeds[0]),
         program("gpu", "atlas", count(150), seeds[0]),
+        program("gpu", "once", count(20), seeds[0]),
     ]
     yield "gpu-depth", [program("gpu", "depth", count(5000), seeds[0])]
     yield "copies", [

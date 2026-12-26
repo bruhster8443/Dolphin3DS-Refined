@@ -1103,8 +1103,10 @@ private:
     if (m_phase_left == 0)
     {
       m_copying = !m_copying;
-      m_phase_left = 2 + m_random(30);
+      // A picture that is only drawn once, like an icon, takes one frame.
+      m_phase_left = 1 + m_random(m_random.Chance(50) ? 2 : 30);
       m_phase_frame = 0;
+      m_copy_address = COPY_BASE + m_random(m_random.Chance(50) ? 2 : 100) * 0x1000;
     }
     --m_phase_left;
     ++m_phase_frame;
@@ -1112,7 +1114,7 @@ private:
     Logic();
     WriteLists();
     Draws();
-    const u32 address = COPY_BASE;
+    const u32 address = m_copy_address;
     u32 expected = 0;
     if (m_copying)
     {
@@ -1129,8 +1131,8 @@ private:
     ShowPicture();
     SetDrawDone();
     WaitDrawDone();
-    // The first copy may come too late.
-    if (m_copying && m_phase_frame >= 2)
+    // This goes for the first copy, too.
+    if (m_copying)
     {
       u32 value;
       std::memcpy(&value, g_ram + address + 4 * m_random(64), 4);
@@ -1197,6 +1199,7 @@ private:
 
   bool m_copying = true;
   u32 m_phase_left = 0, m_phase_frame = 0;
+  u32 m_copy_address = COPY_BASE;
 };
 
 // Says where it hangs, if it does.

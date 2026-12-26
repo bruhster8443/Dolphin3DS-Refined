@@ -198,6 +198,11 @@ void FifoManager::Init()
   m_late_finish = PixelEngine::PixelEngineManager::NO_ADDRESS;
   m_late_from_mid_frame = false;
   m_idle_since = 0;
+  m_recent_copies.Clear();
+  m_is_one_time_copy = false;
+  m_copies_known_until.reset();
+  m_next_copy_address.reset();
+  m_new_copy.reset();
   FrameSkip::Reset();
   MemoryChanges::Reset();
 }
@@ -684,6 +689,9 @@ void FifoManager::WaitUntilReadsStop()
   // Once the loop has started again, the video thread knows.
   m_gpu_mainloop.Wakeup();
   FlushGpu(FrameSkip::CpuWait::ReadsOff);
+  // The next commands can be in another FIFO.
+  m_copies_known_until.reset();
+  m_new_copy.reset();
 }
 
 void FifoManager::OnIdle()
@@ -739,6 +747,9 @@ std::optional<FrameSkip::CpuWait> FifoManager::LetGameGoAhead()
     return CpuWait::ReadsOff;
   if (fifo.bFF_HiWatermark.load(std::memory_order_relaxed))
     return CpuWait::FullFifo;
+  // Later, the game may already use this memory for something else.
+  if (IsNewCopyLeft())
+    return CpuWait::RamWrite;
 
   using PixelEngine::EarlyToken;
   auto& pixel_engine = m_system.GetPixelEngine();
@@ -1153,6 +1164,93 @@ std::optional<FifoManager::TokenCommand> FifoManager::FindToken(u32 bytes_before
     bytes_before_end -= size - (TokenCommand::SIZE - 1);
   }
   return std::nullopt;
+}
+
+// Whether the video thread still has to make a copy of the EFB that the game hasn't made in the last
+// few frames. The game may do anything with it once it hears that the GPU is done: look at it, free
+// its memory, or put something else there. So it may not hear of that before it's true.
+// (OnRamWrite() is too late for the first one.)
+bool FifoManager::IsNewCopyLeft()
+{
+  constexpr u8 LOAD_BP_REG = static_cast<u8>(OpcodeDecoder::Opcode::GX_LOAD_BP_REG);
+  constexpr u32 MAX_SIZE = 1024;
+  const auto& command_processor = m_system.GetCommandProcessor();
+  const u32 position = command_processor.GetWritePosition();
+  // (With a command that the video thread has only read the start of.)
+  const u32 bytes_left = command_processor.GetBytesLeft();
+
+  // Only what has come since the last look, and what can be the start of a command before that.
+  u32 bytes_before_end = bytes_left;
+  if (m_copies_known_until && position - *m_copies_known_until <= bytes_left)
+  {
+    bytes_before_end =
+        std::min(bytes_left, position - *m_copies_known_until + (BP_COMMAND_SIZE - 1));
+  }
+  else
+  {
+    // The video thread has read some that nobody has looked at.
+    m_next_copy_address.reset();
+  }
+  const u32 frame = FrameSkip::GetFrameCount();
+  std::array<u8, MAX_SIZE> buffer;
+  while (bytes_before_end >= BP_COMMAND_SIZE)
+  {
+    const u32 size = std::min(bytes_before_end, MAX_SIZE);
+    const u8* const commands = GetLastCommands(bytes_before_end, size, buffer.data());
+    if (!commands)
+      break;
+    // This also finds numbers that only look like these commands. All that they do is to make the
+    // game wait.
+    const u8* const end = commands + size - (BP_COMMAND_SIZE - 1);
+    for (const u8* command = commands; command < end; ++command)
+    {
+      command = static_cast<const u8*>(std::memchr(command, LOAD_BP_REG, end - command));
+      if (!command)
+        break;
+      const u32 value = Common::swap32(command + 1) & 0xFFFFFF;
+      if (command[1] == BPMEM_EFB_ADDR)
+      {
+        m_next_copy_address = value << 5;
+      }
+      else if (command[1] == BPMEM_TRIGGER_EFB_COPY)
+      {
+        const UPE_Copy copy{.Hex = value};
+        if (!copy.copy_to_xfb &&
+            !(m_next_copy_address && m_recent_copies.IsUsual(*m_next_copy_address, frame)))
+        {
+          m_new_copy = position - bytes_before_end + static_cast<u32>(command - commands) +
+                       BP_COMMAND_SIZE;
+        }
+      }
+    }
+    if (size == bytes_before_end)
+      break;
+    // The next part begins with what could be the start of a command.
+    bytes_before_end -= size - (BP_COMMAND_SIZE - 1);
+  }
+  m_copies_known_until = position;
+
+  if (!m_new_copy)
+    return false;
+  if (bytes_left <= position - *m_new_copy)
+  {
+    m_new_copy.reset();
+    return false;
+  }
+  // If there's still time, this frame isn't left out.
+  FrameSkip::DrawNextFrames();
+  return true;
+}
+
+void FifoManager::OnTextureCopy(u32 address)
+{
+  m_is_one_time_copy = !m_recent_copies.Add(address, FrameSkip::GetFrameCount());
+  if (!m_is_one_time_copy)
+    return;
+  // Its picture is missing in a skipped frame, and it may never come again. Games mostly make
+  // several of them in a row, so at least the others get drawn.
+  FrameSkip::DrawNextFrames();
+  FrameSkip::StopSkipping();
 }
 
 void FifoManager::CatchUp()

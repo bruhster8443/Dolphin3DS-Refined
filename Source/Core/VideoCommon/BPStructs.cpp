@@ -341,6 +341,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         framebuffer_copy_data.copy_height = copy_height;
         auto resolved_data = g_texture_cache->ResolveFramebufferCopyData(framebuffer_copy_data);
         const FrameSkip::PhaseScope phase(FrameSkip::Phase::Copies);
+        Core::System::GetInstance().GetFifo().OnTextureCopy(destAddr);
         const bool to_ram = !DirectDraw::s_copy_efb || !DirectDraw::s_copy_efb(resolved_data);
         FrameTrace::Add(FrameTrace::Event::EfbCopy, destAddr, to_ram);
         if (to_ram)

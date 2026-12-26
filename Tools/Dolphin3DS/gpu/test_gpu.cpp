@@ -1563,6 +1563,8 @@ int main(int argc, char** argv)
     return TestChangedTextures(cases, seed);
   if (what == "atlas")
     return TestAtlas(cases, seed);
+  if (what == "once")
+    return TestOneTimeCopies(cases, seed);
   if (what == "materials")
     return TestMaterials(cases, seed, argc > 4 ? atoi(argv[4]) : 0);
   if (what == "depth")

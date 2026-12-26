@@ -231,9 +231,36 @@ inline int s_fixed_skipped = 0;
 inline AutoSkip s_auto_skip;
 inline bool s_skipping = false;
 
+// Whether the emulated CPU has left out this frame's drawing code, so there is nothing to draw.
+inline bool s_is_left_out = false;
+
 inline bool IsSkipping()
 {
   return s_skipping;
+}
+
+// How many frames there were, drawn or not.
+inline std::uint32_t GetFrameCount()
+{
+  return s_frames_drawn.load(std::memory_order_relaxed) +
+         s_frames_skipped.load(std::memory_order_relaxed);
+}
+
+// For how many more frames none are skipped, because the game draws something that it only draws
+// once. From any thread.
+inline std::atomic<int> s_frames_to_draw{0};
+
+inline void DrawNextFrames()
+{
+  constexpr int NUM_FRAMES = 10;
+  s_frames_to_draw.store(NUM_FRAMES, std::memory_order_relaxed);
+}
+
+// The rest of this frame is drawn. GPU thread only.
+inline void StopSkipping()
+{
+  if (!s_is_left_out)
+    s_skipping = false;
 }
 
 // What the emulated CPU has decided about the frame after an XFB copy, if anything: maybe it has
@@ -257,16 +284,23 @@ inline void OnXFBCopy(NextFrame next_frame)
   if (waiting_since != 0 && waiting_since < now)
     waited += now - waiting_since;
 
+  const int to_draw = s_frames_to_draw.load(std::memory_order_relaxed);
+  if (to_draw > 0)
+    s_frames_to_draw.store(to_draw - 1, std::memory_order_relaxed);
+  s_is_left_out = next_frame == NextFrame::Skip;
+
   const int fixed = s_fixed_skip.load(std::memory_order_relaxed);
   if (fixed > 0)
   {
-    s_skipping = s_fixed_skipped < fixed;
+    s_skipping = s_fixed_skipped < fixed && to_draw <= 0;
     s_fixed_skipped = s_skipping ? s_fixed_skipped + 1 : 0;
     return;
   }
 
   s_skipping = !s_auto_skip.OnFrame(now, waited, s_cpu_spare_us.load(std::memory_order_relaxed),
                                     s_max_skip.load(std::memory_order_relaxed));
+  if (to_draw > 0)
+    s_skipping = false;
   if (next_frame != NextFrame::Undecided)
     s_skipping = next_frame == NextFrame::Skip;
 }
@@ -309,6 +343,8 @@ inline void Reset()
 {
   s_auto_skip = AutoSkip();
   s_fixed_skipped = 0;
+  s_frames_to_draw = 0;
+  s_is_left_out = false;
   s_skipping = false;
   s_stale_xfb = {};
 }

@@ -290,3 +290,79 @@ static int TestAtlas(u32 cases, u32 seed)
          pica::g_errors);
   return failed != 0 || pica::g_errors != 0;
 }
+
+// A game that draws many small pictures once each, such as icons or portraits, and copies them into
+// textures. It uses them later, when there have been many other copies in between.
+static int TestOneTimeCopies(u32 cases, u32 seed)
+{
+  using Fifo::FifoManager;
+  if (!Start(true))
+    return 1;
+  u8* const ram = Core::System::GetInstance().GetMemory().m_ram;
+  g_ActiveConfig.bSkipEFBCopyToRam = true;
+  constexpr u32 SIZE = 64, NUM_PICTURES = 40, NUM_OTHERS = 30;
+  u32 failed = 0;
+  for (u32 id = 0; id < cases; ++id)
+  {
+    g_rng.seed(seed * 1000003 + id);
+    SW::CTRGPU::ReleaseCopies();
+    MakeTextures(true);
+    const auto make_texture = [](u32 i) {
+      return Texture{.address = 0x200000 + i * 0x4000,
+                     .width = SIZE,
+                     .height = SIZE,
+                     .format = TextureFormat::RGB5A3};
+    };
+    // Returns whether it went to RAM.
+    const auto make_copy = [&](u32 i, bool is_one_time) {
+      const Texture t = make_texture(i);
+      FramebufferCopyResolvedData copy{};
+      copy.source_data.dest_address = t.address;
+      copy.source_data.dest_stride = SIZE / 4 * 32;
+      copy.source_data.src_rect = MathUtil::Rectangle<int>(0, 0, SIZE, SIZE);
+      copy.source_data.efbcopy_format = EFBCopyFormat::RGB5A3;
+      copy.memory_format = t.format;
+      copy.memory_width = copy.memory_height = SIZE;
+      copy.bytes_per_row = copy.source_data.dest_stride;
+      copy.num_blocks_y = SIZE / 4;
+      copy.covered_range = copy.bytes_per_row * copy.num_blocks_y;
+      FifoManager::s_is_one_time_copy = is_one_time;
+      if (SW::CTRGPU::CopyEfb(copy))
+        return false;
+      for (u32 k = 0; k < copy.covered_range; ++k)
+        ram[t.address + k] = g_rng();
+      SW::CTRGPU::OnCopiedToRam(copy);
+      return true;
+    };
+    bool ok = true;
+    // Some of the places have had other copies before.
+    for (u32 i = 0; i < NUM_PICTURES; ++i)
+    {
+      if (Chance(30))
+        make_copy(i, false);
+    }
+    for (u32 i = 0; i < NUM_PICTURES; ++i)
+    {
+      ok &= make_copy(i, true);
+      if (Chance(20))
+        SW::CTRGPU::PresentEfb(MathUtil::Rectangle<int>(0, 0, 640, 480));
+    }
+    for (u32 frame = 0; frame < 3; ++frame)
+    {
+      for (u32 i = 0; i < NUM_OTHERS; ++i)
+        ok &= !make_copy(NUM_PICTURES + i, false);
+      SW::CTRGPU::PresentEfb(MathUtil::Rectangle<int>(0, 0, 640, 480));
+    }
+    for (u32 i = 0; i < NUM_PICTURES; ++i)
+    {
+      const Texture t = make_texture(i);
+      SetTextureRegisters(0, t);
+      const C3D_Tex* const tex = LoadChangedTexture();
+      ok &= tex && CheckTexture(t, *tex);
+    }
+    failed += !ok;
+  }
+  FifoManager::s_is_one_time_copy = false;
+  printf("once: %u cases, %u failed, %u errors\n", cases, failed, pica::g_errors);
+  return failed != 0 || pica::g_errors != 0;
+}

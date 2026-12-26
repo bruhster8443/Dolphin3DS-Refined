@@ -538,6 +538,16 @@ bool CopyEfb(const FramebufferCopyResolvedData& copy)
     entry.is_ram_untouched = is_untouched;
     return false;
   }
+  if (fifo.IsOneTimeCopy())
+  {
+    // If the only copy of these pixels was in VRAM, they'd be lost as soon as others need the room,
+    // or if the game used them in any other way. A game that doesn't draw this picture again, like
+    // an icon, would never get it back. So RAM has it until there are more copies to this place.
+    ReleaseTexture(entry);
+    entry.overwritten = true;
+    entry.stamp = 0;
+    return false;
+  }
 
   // The copy keeps the pixels of the half-resolution EFB as they are.
   const u32 width = std::max(1, (raw.src_rect.GetWidth() + 1) / 2);
