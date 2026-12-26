@@ -44,6 +44,8 @@ add_executable(dolphin-3ds
   TopView.h
   TraceReport.cpp
   TraceReport.h
+  UI/Art.cpp
+  UI/Art.h
   UI/Canvas.cpp
   UI/Canvas.h
   UI/Screens.cpp
@@ -74,7 +76,7 @@ set_target_properties(dolphin-3ds PROPERTIES OUTPUT_NAME Dolphin3DS)
 # The fonts, icons, and logo of the app are a part of its program.
 # (Tools/Dolphin3DS/ui/make-fonts.py makes the file.)
 set(DOLPHIN3DS_UI_FONTS ${CMAKE_CURRENT_SOURCE_DIR}/resources/ui-fonts.bin)
-set_source_files_properties(TopView.cpp PROPERTIES
+set_source_files_properties(UI/Art.cpp PROPERTIES
   COMPILE_DEFINITIONS DOLPHIN3DS_UI_ART="${CMAKE_CURRENT_SOURCE_DIR}/resources/ui-art.bin"
   OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/resources/ui-art.bin)
 set_source_files_properties(UI/Canvas.cpp PROPERTIES

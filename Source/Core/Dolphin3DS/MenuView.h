@@ -31,6 +31,8 @@ public:
     PAGE_CONTROLS,
     NUM_PAGES,
   };
+  // The GameCube buttons that can be given to a button of the 3DS.
+  static constexpr int NUM_GC_BUTTONS = 7;  // A, B, X, Y, L, R, Z
   enum Setting
   {
     CPU_CORE,
@@ -71,6 +73,9 @@ public:
 
   struct Input
   {
+    bool pan_left = false;  // D-Pad or Circle Pad, for the picture of the controller
+    bool pan_right = false;
+    bool reset = false;     // Y
     bool up = false;
     bool down = false;
     bool left = false;
@@ -96,6 +101,7 @@ public:
     OpenSettings,   // in a game: pause it
     CloseSettings,  // in a game: let it go on
     ToggleBoost,
+    ChangeControls,  // Controls() has new values
   };
 
   void SetGames(std::vector<Game> games, std::string games_dir);
@@ -131,6 +137,9 @@ public:
     m_dirty = true;
   }
 
+  void SetControls(const Settings::GCControls& controls) { m_controls = controls; }
+  const Settings::GCControls& Controls() const { return m_controls; }
+
   // Call once per frame. NeedsRedraw() tells whether anything on the screen changed.
   Action Update(const Input& input);
   bool NeedsRedraw() const { return m_dirty; }
@@ -151,6 +160,12 @@ private:
   Action MoveHome(const Input& input);
   Action EnterHomeItem();
   void DrawGameList(UI::Canvas& canvas);
+  Action UpdateControls(const Input& input);
+  Action TapControls(int x, int y);
+  void MoveSpot(int dx, int dy);
+  void StepControl(int delta);
+  Action FinishEdit(bool keep);
+  void DrawControls(UI::Canvas& canvas);
   void DrawStatus(UI::Canvas& canvas);
   void DrawSettings(UI::Canvas& canvas);
   void DrawPopup(UI::Canvas& canvas);
@@ -177,6 +192,11 @@ private:
   int m_edited_setting = 0;
   int m_row = 0;
   int m_first_row = 0;  // first setting on the screen
+  Settings::GCControls m_controls;
+  Settings::GCControls m_controls_before;  // to undo the button being edited
+  int m_spot = 0;                          // the highlighted place on the controller
+  bool m_editing = false;
+  bool m_dropdown = false;  // the list of controllers is open
   int m_popup = -1;     // the row whose selector is open, or -1
   int m_popup_row = 0;  // the cursor in its choices
   std::array<int, 2> m_clocks{100, 100};

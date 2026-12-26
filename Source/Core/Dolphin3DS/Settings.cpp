@@ -488,6 +488,65 @@ int ActiveCPUClock()
   return static_cast<int>(std::lround(Config::Get(Config::MAIN_OVERCLOCK) * 100.0f));
 }
 
+namespace
+{
+constexpr const char* PAD_EXPRESSIONS[NUM_PAD_CHOICES] = {"",  "A", "B",  "X",  "Y",
+                                                          "L", "R", "ZL", "ZR", "ZR | ZL"};
+constexpr const char* PAD_KEYS[] = {"Buttons/A",  "Buttons/B",  "Buttons/X", "Buttons/Y",
+                                    "Triggers/L", "Triggers/R", "Buttons/Z"};
+constexpr const char* DIRECTIONS[] = {"Up", "Down", "Left", "Right"};
+
+// Through Dolphin's settings, so that saving them doesn't bring old controls back.
+Config::Info<std::string> PadKey(const std::string& key)
+{
+  return {{Config::System::GCPad, "GCPad1", key}, ""};
+}
+}  // namespace
+
+GCControls GetControls()
+{
+  GCControls controls;
+  for (size_t i = 0; i < controls.buttons.size(); ++i)
+  {
+    const std::string expression = Config::Get(PadKey(PAD_KEYS[i]));
+    controls.buttons[i] = -1;
+    for (int choice = 0; choice < NUM_PAD_CHOICES; ++choice)
+    {
+      if (expression == PAD_EXPRESSIONS[choice])
+        controls.buttons[i] = choice;
+    }
+  }
+  controls.swapped = Config::Get(PadKey("D-Pad/Up")) == "`Circle Pad Up`";
+  return controls;
+}
+
+void SetControls(const GCControls& controls)
+{
+  const GCControls old = GetControls();
+  for (size_t i = 0; i < controls.buttons.size(); ++i)
+  {
+    const int choice = controls.buttons[i];
+    if (choice < 0 || choice == old.buttons[i])
+      continue;
+    Config::SetBase(PadKey(PAD_KEYS[i]), std::string(PAD_EXPRESSIONS[choice]));
+    // The triggers have a second entry for how far they're pressed.
+    if (std::string_view(PAD_KEYS[i]).starts_with("Triggers/"))
+    {
+      Config::SetBase(PadKey(std::string(PAD_KEYS[i]) + "-Analog"),
+                      std::string(PAD_EXPRESSIONS[choice]));
+    }
+  }
+  if (controls.swapped == old.swapped)
+    return;
+  const std::string dpad = controls.swapped ? "`Circle Pad " : "`D-Pad ";
+  const std::string stick = controls.swapped ? "`D-Pad " : "`Circle Pad ";
+  for (const char* direction : DIRECTIONS)
+  {
+    Config::SetBase(PadKey(std::string("D-Pad/") + direction), dpad + direction + '`');
+    Config::SetBase(PadKey(std::string("Main Stick/") + direction), stick + direction + '`');
+  }
+}
+
 void ResetToDefaults()
 {
   SetDefaults();

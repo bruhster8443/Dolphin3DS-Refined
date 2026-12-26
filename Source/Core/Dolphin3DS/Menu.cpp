@@ -122,6 +122,7 @@ void LoadSettings(MenuView* menu)
   menu->SetChoice(Menu::SCREEN_SIZE, Settings::GetStretched());
   menu->SetChoice(Menu::VI_SKIP, Settings::GetVISkip());
   menu->SetChoice(Menu::BOTTOM_SCREEN, Settings::GetBottomScreen());
+  menu->SetControls(Settings::GetControls());
   menu->SetClock(0, Settings::GetCPUClock(false));
   menu->SetClock(1, Settings::GetCPUClock(true));
 }
@@ -222,6 +223,10 @@ public:
       }
       case MenuView::Action::OpenSettings:
       case MenuView::Action::CloseSettings:
+      case MenuView::Action::ChangeControls:
+        Settings::SetControls(view.Controls());
+        Settings::Save();
+        break;
       case MenuView::Action::ToggleBoost:
       case MenuView::Action::None:
         break;
@@ -284,6 +289,9 @@ MenuView::Input ReadInput()
   input.accept = down & KEY_A;
   input.back = down & KEY_B;
   input.rescan = down & KEY_X;
+  input.reset = down & KEY_Y;
+  input.pan_left = repeat & KEY_LEFT;
+  input.pan_right = repeat & KEY_RIGHT;
   input.open_settings = down & KEY_SELECT;
   input.touching = hidKeysHeld() & KEY_TOUCH;
   if (input.touching)

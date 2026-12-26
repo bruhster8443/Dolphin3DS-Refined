@@ -8,15 +8,7 @@
 #include <utility>
 #include <vector>
 
-// DOLPHIN3DS_UI_ART is the path of resources/ui-art.bin: pictures one after the other, each with
-// its width and height (16 bits each) and its pixels (ARGB).
-__asm__(".section .rodata.dolphin3ds_ui_art, \"a\"\n"
-        ".balign 4\n"
-        ".global dolphin3ds_ui_art\n"
-        "dolphin3ds_ui_art:\n"
-        ".incbin \"" DOLPHIN3DS_UI_ART "\"\n"
-        ".previous\n");
-extern "C" const unsigned char dolphin3ds_ui_art[];
+#include "Dolphin3DS/UI/Art.h"
 
 namespace Dolphin3DS
 {
@@ -32,43 +24,6 @@ constexpr UI::Rect BANNER_CARD{7, 73, 205, 56};
 constexpr UI::Rect NAME_CARD{7, 138, 205, 56};
 constexpr UI::Rect CONSOLE_CARD{232, 63, 140, 137};
 constexpr UI::Rect INFO_PILL{45, 207, 310, 28};
-
-enum class Art
-{
-  Logo,
-  GameCube,
-  Wii,
-};
-
-UI::Image LoadPicture(Art art)
-{
-  const unsigned char* data = dolphin3ds_ui_art;
-  for (int i = 0;; ++i)
-  {
-    const int width = data[0] | data[1] << 8;
-    const int height = data[2] | data[3] << 8;
-    data += 4;
-    if (i == static_cast<int>(art))
-    {
-      UI::Image image{width, height, std::vector<u32>(width * height)};
-      for (u32& pixel : image.pixels)
-      {
-        pixel = data[0] | data[1] << 8 | data[2] << 16 | static_cast<u32>(data[3]) << 24;
-        data += 4;
-      }
-      return image;
-    }
-    data += 4 * width * height;
-  }
-}
-
-void DrawPicture(UI::Canvas& canvas, Art art, int center_x, int center_y)
-{
-  const UI::Image image = LoadPicture(art);
-  canvas.DrawImage({center_x - image.width / 2, center_y - image.height / 2, image.width,
-                    image.height},
-                   0, image);
-}
 
 std::string ConsoleName(const std::string& platform)
 {
@@ -122,7 +77,7 @@ void TopView::Draw(UI::Canvas& canvas)
 
   canvas.FillRect({0, 0, WIDTH, HEIGHT}, NIGHT);
   canvas.FillRect(HEADER, NAVY);
-  DrawPicture(canvas, Art::Logo, 66, HEADER.CenterY());
+  UI::DrawArt(canvas, UI::Art::Logo, 66, HEADER.CenterY());
   canvas.DrawTextIn({102, 0, 292, HEADER.height}, "Dolphin-3DS-Refined", Font::Title, WHITE_TEXT,
                     Align::Center);
 
@@ -157,12 +112,12 @@ void TopView::Draw(UI::Canvas& canvas)
   const bool gamecube = m_game.platform == "GC";
   if (gamecube || m_game.platform == "Wii" || m_game.platform == "WAD")
   {
-    DrawPicture(canvas, gamecube ? Art::GameCube : Art::Wii, CONSOLE_CARD.CenterX(),
+    DrawPicture(canvas, gamecube ? UI::Art::GameCube : UI::Art::Wii, CONSOLE_CARD.CenterX(),
                 CONSOLE_CARD.CenterY());
   }
   else
   {
-    DrawPicture(canvas, Art::Logo, CONSOLE_CARD.CenterX(), CONSOLE_CARD.CenterY());
+    UI::DrawArt(canvas, UI::Art::Logo, CONSOLE_CARD.CenterX(), CONSOLE_CARD.CenterY());
   }
 
   if (!m_game.title.empty())

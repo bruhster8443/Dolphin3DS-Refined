@@ -40,6 +40,7 @@
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/VideoInterface.h"
+#include "Core/HW/GCPad.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/PowerPC/CPUCoreBase.h"
 #include "Core/PowerPC/DrawCode/Skipper.h"
@@ -776,6 +777,13 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     bool toggle_boost = false;
     switch (view.Update(input))
     {
+    case Action::ChangeControls:
+      Dolphin3DS::Settings::SetControls(view.Controls());
+      Dolphin3DS::Settings::Save();
+      // While the game still starts, it hasn't read the controls yet.
+      if (Core::GetState(system) != Core::State::Starting)
+        Pad::LoadConfig();
+      break;
     case Action::ToggleBoost:
       toggle_boost = true;
       break;

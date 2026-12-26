@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <utility>
 
+#include "Dolphin3DS/UI/Art.h"
+
 namespace Dolphin3DS
 {
 namespace
@@ -53,6 +55,49 @@ constexpr UI::Rect BOOST_AREA{228, 150, 86, 61};  // what a tap on the switch ma
 constexpr UI::Rect RESUME{5, 25, 310, 45};
 constexpr UI::Rect HOME_BUTTONS[] = {
     {3, 78, 154, 45}, {163, 78, 154, 45}, {3, 133, 154, 45}, {163, 133, 154, 45}};
+
+// The places on the picture of the GameCube controller, and the list of controllers above it.
+enum class SpotKind
+{
+  Button,  // one of the buttons that can be moved
+  DPad,
+  Stick,
+  CStick,
+  Start,
+  Dropdown,
+};
+struct Spot
+{
+  SpotKind kind;
+  int button;  // in Settings::GCControls, for SpotKind::Button
+  int x;
+  int y;
+  int radius;
+  const char* label;
+  const char* name;
+};
+constexpr Spot SPOTS[] = {
+    {SpotKind::Button, 0, 164, 103, 12, "A", "A Button"},
+    {SpotKind::Button, 1, 145, 112, 9, "B", "B Button"},
+    {SpotKind::Button, 2, 183, 99, 10, "X", "X Button"},
+    {SpotKind::Button, 3, 158, 86, 10, "Y", "Y Button"},
+    {SpotKind::Button, 4, 53, 75, 9, "L", "L Trigger"},
+    {SpotKind::Button, 5, 173, 74, 9, "R", "R Trigger"},
+    {SpotKind::Button, 6, 106, 194, 0, "Z", "Z Button"},  // not on the picture
+    {SpotKind::DPad, 0, 84, 140, 14, "+", "D-Pad"},
+    {SpotKind::Stick, 0, 60, 103, 17, "LS", "Control Stick"},
+    {SpotKind::CStick, 0, 139, 141, 15, "C", "C-Stick"},
+    {SpotKind::Start, 0, 113, 105, 7, "S", "Start"},
+    {SpotKind::Dropdown, 0, 83, 33, 0, "", "GameCube Controller"},
+};
+constexpr int NUM_SPOTS = static_cast<int>(std::size(SPOTS));
+constexpr int DROPDOWN_SPOT = NUM_SPOTS - 1;
+constexpr UI::Rect DROPDOWN{8, 24, 178, 19};
+constexpr UI::Rect DROPDOWN_LIST{8, 45, 178, 26};
+constexpr UI::Rect CONTROLLER_CARD{8, 46, 196, 167};
+constexpr UI::Rect Z_BOX{84, 187, 44, 16};
+constexpr UI::Rect VALUE_CARD{210, 46, 102, 167};
+constexpr UI::Rect VALUE_BOX{229, 176, 64, 22};
 
 // A finger that moves further than this is scrolling, not tapping.
 constexpr int DRAG_DISTANCE = 8;
@@ -228,6 +273,10 @@ void MenuView::ShowSettings(bool show)
 
 void MenuView::ShowPage(int page)
 {
+  if (m_editing)
+    FinishEdit(false);
+  m_dropdown = false;
+  m_spot = 0;
   m_page = page;
   m_popup = -1;
   m_row = 0;
@@ -403,6 +452,8 @@ MenuView::Action MenuView::TapGame(int x, int y)
 
 MenuView::Action MenuView::Tap(int x, int y)
 {
+  if (m_in_settings && m_page == PAGE_CONTROLS)
+    return TapControls(x, y);
   if (m_popup >= 0)
     return TapPopup(x, y);
   if (m_in_game && !m_in_settings)
@@ -522,6 +573,9 @@ MenuView::Action MenuView::Update(const Input& input)
     return m_in_game && !show ? Action::CloseSettings : Action::None;
   }
 
+  if (m_in_settings && m_page == PAGE_CONTROLS)
+    return UpdateControls(input);
+
   if (m_popup >= 0)
   {
     if (input.back)
@@ -570,11 +624,329 @@ MenuView::Action MenuView::Update(const Input& input)
   return Action::None;
 }
 
+// To the nearest place in that direction.
+void MenuView::MoveSpot(int dx, int dy)
+{
+  int best = m_spot;
+  int best_score = 1 << 30;
+  for (int i = 0; i < NUM_SPOTS; ++i)
+  {
+    const int x = SPOTS[i].x - SPOTS[m_spot].x;
+    const int y = SPOTS[i].y - SPOTS[m_spot].y;
+    const int along = x * dx + y * dy;
+    const int aside = std::abs(x * dy) + std::abs(y * dx);
+    if (along <= 0 || aside > 3 * along)
+      continue;
+    if (along + 2 * aside < best_score)
+    {
+      best = i;
+      best_score = along + 2 * aside;
+    }
+  }
+  if (best != m_spot)
+    m_dirty = true;
+  m_spot = best;
+}
+
+void MenuView::StepControl(int delta)
+{
+  const Spot& spot = SPOTS[m_spot];
+  if (spot.kind == SpotKind::Button)
+  {
+    int& choice = m_controls.buttons[spot.button];
+    // -1 is a mapping of the user's own, which the first step leaves.
+    choice = choice < 0 ? 0 : (choice + delta + Settings::NUM_PAD_CHOICES) %
+                                  Settings::NUM_PAD_CHOICES;
+  }
+  else
+  {
+    m_controls.swapped = !m_controls.swapped;
+  }
+  m_dirty = true;
+}
+
+MenuView::Action MenuView::FinishEdit(bool keep)
+{
+  m_editing = false;
+  m_dirty = true;
+  if (!keep)
+  {
+    m_controls = m_controls_before;
+    return Action::None;
+  }
+  return m_controls == m_controls_before ? Action::None : Action::ChangeControls;
+}
+
+MenuView::Action MenuView::UpdateControls(const Input& input)
+{
+  const SpotKind kind = SPOTS[m_spot].kind;
+  if (m_dropdown)
+  {
+    // There's only the one controller so far.
+    if (input.accept || input.back)
+    {
+      m_dropdown = false;
+      m_dirty = true;
+    }
+    return Action::None;
+  }
+  if (m_editing)
+  {
+    if (input.pan_left)
+      StepControl(-1);
+    if (input.pan_right)
+      StepControl(1);
+    if (input.rescan && kind == SpotKind::Button)
+    {
+      m_controls.buttons[SPOTS[m_spot].button] = 0;
+      m_dirty = true;
+    }
+    if (input.accept)
+      return FinishEdit(true);
+    if (input.back)
+      return FinishEdit(false);
+    return Action::None;
+  }
+
+  if (input.back)
+    return Back();
+  if (input.up)
+    MoveSpot(0, -1);
+  if (input.down)
+    MoveSpot(0, 1);
+  if (input.pan_left)
+    MoveSpot(-1, 0);
+  if (input.pan_right)
+    MoveSpot(1, 0);
+  if (input.reset)
+  {
+    const Settings::GCControls before = m_controls;
+    m_controls = Settings::GCControls{};
+    m_dirty = true;
+    return before == m_controls ? Action::None : Action::ChangeControls;
+  }
+  if (input.rescan && SPOTS[m_spot].kind == SpotKind::Button)
+  {
+    int& choice = m_controls.buttons[SPOTS[m_spot].button];
+    if (choice == 0)
+      return Action::None;
+    choice = 0;
+    m_dirty = true;
+    return Action::ChangeControls;
+  }
+  if (input.accept)
+  {
+    const SpotKind now = SPOTS[m_spot].kind;
+    m_dirty = true;
+    if (now == SpotKind::Dropdown)
+      m_dropdown = true;
+    else if (now != SpotKind::CStick && now != SpotKind::Start)
+    {
+      m_controls_before = m_controls;
+      m_editing = true;
+    }
+  }
+  return Action::None;
+}
+
+// A tap on a button highlights it, a second one edits it. The arrows change it right away.
+MenuView::Action MenuView::TapControls(int x, int y)
+{
+  m_dirty = true;
+  if (m_dropdown)
+  {
+    m_dropdown = false;
+    return Action::None;
+  }
+  if (y >= FOOTER.y)
+    return m_editing ? FinishEdit(false) : Back();
+
+  const SpotKind kind = SPOTS[m_spot].kind;
+  const bool changeable =
+      kind == SpotKind::Button || kind == SpotKind::DPad || kind == SpotKind::Stick;
+  if (changeable && VALUE_CARD.Contains(x, y) && y >= VALUE_BOX.y - 6)
+  {
+    if (!m_editing)
+      m_controls_before = m_controls;
+    if (x < VALUE_BOX.x + 8 || x >= VALUE_BOX.Right() - 8)
+    {
+      StepControl(x < VALUE_BOX.CenterX() ? -1 : 1);
+      return m_editing ? Action::None : FinishEdit(true);
+    }
+    if (m_editing)
+      return FinishEdit(true);
+    m_editing = true;
+    return Action::None;
+  }
+
+  int hit = -1;
+  for (int i = 0; i < NUM_SPOTS; ++i)
+  {
+    const Spot& spot = SPOTS[i];
+    const int dx = x - spot.x;
+    const int dy = y - spot.y;
+    if (spot.radius > 0 && dx * dx + dy * dy <= (spot.radius + 2) * (spot.radius + 2))
+      hit = i;
+    if (spot.kind == SpotKind::Dropdown && DROPDOWN.Contains(x, y))
+      hit = i;
+    if (spot.kind == SpotKind::Button && spot.radius == 0 && Z_BOX.Contains(x, y))
+      hit = i;
+  }
+  if (hit < 0)
+    return Action::None;
+
+  Action action = Action::None;
+  if (hit != m_spot)
+  {
+    if (m_editing)
+      action = FinishEdit(true);
+    m_spot = hit;
+  }
+  else if (m_editing)
+  {
+    return FinishEdit(true);
+  }
+  else if (SPOTS[hit].kind == SpotKind::Dropdown)
+  {
+    m_dropdown = true;
+  }
+  else if (SPOTS[hit].kind != SpotKind::CStick && SPOTS[hit].kind != SpotKind::Start)
+  {
+    m_controls_before = m_controls;
+    m_editing = true;
+  }
+  if (SPOTS[hit].kind == SpotKind::Dropdown)
+    m_dropdown = true;
+  return action;
+}
+
+void MenuView::DrawControls(UI::Canvas& canvas)
+{
+  using UI::Align;
+  using UI::Font;
+
+  canvas.FillRect({0, 0, WIDTH, HEIGHT}, NIGHT);
+  canvas.FillRect(HEADER, NAVY);
+  canvas.DrawTextIn(HEADER.Shrink(8, 0), "Controls", Font::Strong, WHITE_TEXT);
+
+  const auto triangle = [&canvas](int tip_x, int center_y, int direction) {
+    for (int i = 0; i < 9; ++i)
+    {
+      const float half = i * 0.9f;
+      canvas.FillColumn(tip_x - direction * i, center_y - half,
+                        center_y + static_cast<int>(half + 0.5f) + 1, CYAN);
+    }
+  };
+
+  const Spot& spot = SPOTS[m_spot];
+  canvas.FillRoundedRect(DROPDOWN, 6, NAVY);
+  if (spot.kind == SpotKind::Dropdown)
+    canvas.DrawRoundedFrame(DROPDOWN, 6, 2, CYAN);
+  canvas.DrawTextIn(DROPDOWN.Shrink(6, 0), "GameCube Controller", Font::Strong, WHITE_TEXT);
+  for (int y = 0; y < 7; ++y)
+  {
+    canvas.FillRect({DROPDOWN.Right() - 17 + y, DROPDOWN.CenterY() - 3 + y, 13 - 2 * y, 1}, CYAN);
+  }
+
+  canvas.FillRoundedRect(CONTROLLER_CARD, 8, NAVY);
+  UI::DrawArt(canvas, UI::Art::GameCubeController, 106, 127);
+  canvas.FillRoundedRect(Z_BOX, 4, NAVY_BRIGHT);
+  canvas.DrawRoundedFrame(Z_BOX, 4, 1, WHITE_TEXT);
+  canvas.DrawTextIn(Z_BOX, "Z", Font::Strong, WHITE_TEXT, Align::Center);
+  const UI::Color mark = m_editing ? UI::Color{255, 220, 40} : CYAN;
+  if (spot.radius > 0)
+  {
+    const int r = spot.radius;
+    canvas.DrawRoundedFrame({spot.x - r, spot.y - r, 2 * r + 1, 2 * r + 1}, r, 3, mark);
+  }
+  else if (spot.kind == SpotKind::Button)
+  {
+    canvas.DrawRoundedFrame(Z_BOX.Shrink(-2, -2), 6, 2, mark);
+  }
+
+  canvas.FillRoundedRect(VALUE_CARD, 8, NAVY);
+  const int middle = VALUE_CARD.CenterX();
+  if (spot.kind != SpotKind::Dropdown)
+  {
+    canvas.DrawTextIn({VALUE_CARD.x, 49, VALUE_CARD.width, 18}, "GC:", Font::Title, SOFT_TEXT,
+                      Align::Center);
+    const std::string_view label = spot.label;
+    const UI::Color circle = label == "A" ? UI::Color{68, 212, 210} :
+                             label == "B" ? UI::Color{210, 30, 50} :
+                             label == "C" ? UI::Color{240, 180, 20} :
+                                            NAVY_BRIGHT;
+    canvas.FillCircle(middle, 85, 14, circle);
+    canvas.DrawTextIn({middle - 14, 71, 29, 29}, spot.label, Font::Strong, WHITE_TEXT,
+                      Align::Center);
+    canvas.DrawTextIn({VALUE_CARD.x, 103, VALUE_CARD.width, 22}, spot.name,
+                      UI::GetTextWidth(spot.name, Font::Title) < VALUE_CARD.width - 4 ?
+                          Font::Title :
+                          Font::Strong,
+                      WHITE_TEXT, Align::Center);
+    canvas.FillRect({VALUE_CARD.x + 8, 130, VALUE_CARD.width - 16, 2}, NIGHT);
+    canvas.DrawTextIn({VALUE_CARD.x, 140, VALUE_CARD.width, 20}, "3DS:", Font::Title, SOFT_TEXT,
+                      Align::Center);
+
+    std::string value;
+    const bool fixed = spot.kind == SpotKind::CStick || spot.kind == SpotKind::Start;
+    if (spot.kind == SpotKind::Button)
+    {
+      const int choice = m_controls.buttons[spot.button];
+      value = choice < 0 ? "Custom" : Settings::PAD_CHOICE_NAMES[choice];
+    }
+    else if (spot.kind == SpotKind::DPad)
+    {
+      value = m_controls.swapped ? "Circle Pad" : "D-Pad";
+    }
+    else if (spot.kind == SpotKind::Stick)
+    {
+      value = m_controls.swapped ? "D-Pad" : "Circle Pad";
+    }
+    else
+    {
+      value = spot.kind == SpotKind::CStick ? "C-Stick" : "START";
+    }
+    canvas.FillRoundedRect(VALUE_BOX, 5, NIGHT);
+    if (m_editing)
+      canvas.DrawRoundedFrame(VALUE_BOX, 5, 2, mark);
+    canvas.DrawTextIn(VALUE_BOX, value, Font::Strong, WHITE_TEXT, Align::Center);
+    if (fixed)
+    {
+      canvas.DrawTextIn({VALUE_CARD.x, 199, VALUE_CARD.width, 13}, "Can't be changed",
+                        Font::Small, SOFT_TEXT, Align::Center);
+    }
+    else
+    {
+      triangle(VALUE_BOX.x - 14, VALUE_BOX.CenterY(), -1);
+      triangle(VALUE_BOX.Right() + 13, VALUE_BOX.CenterY(), 1);
+    }
+  }
+  else
+  {
+    canvas.DrawParagraph(VALUE_CARD.Shrink(8, 60), "Choose a controller", Font::Body, SOFT_TEXT,
+                         Align::Center);
+  }
+
+  canvas.FillRect(FOOTER, NAVY);
+  canvas.DrawTextIn(FOOTER.Shrink(4, 0),
+                    m_editing ? "Left/Right: Change  A: Set  B: Cancel  X: Clear" :
+                                "A: Set   B: Back   X: Clear   Y: Reset",
+                    Font::Body, WHITE_TEXT);
+  if (m_dropdown)
+  {
+    canvas.FillRoundedRect(DROPDOWN_LIST, 6, NAVY_BRIGHT);
+    canvas.DrawRoundedFrame(DROPDOWN_LIST, 6, 2, CYAN);
+    canvas.DrawTextIn(DROPDOWN_LIST.Shrink(6, 0), "GameCube Controller", Font::Strong, WHITE_TEXT);
+  }
+}
+
 const std::vector<std::uint32_t>& MenuView::Draw()
 {
   m_canvas.resize(WIDTH * HEIGHT);
   UI::Canvas canvas(m_canvas.data(), WIDTH, HEIGHT);
-  if (m_in_settings)
+  if (m_in_settings && m_page == PAGE_CONTROLS)
+    DrawControls(canvas);
+  else if (m_in_settings)
     DrawSettings(canvas);
   else if (m_in_game)
     DrawStatus(canvas);

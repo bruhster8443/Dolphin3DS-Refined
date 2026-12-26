@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <string>
 
 // Where Dolphin3DS keeps its files, and its settings.
@@ -121,6 +122,21 @@ void SetVISkip(bool on);
 // Whether the bottom screen shows the status while a game runs, or stays black.
 bool GetBottomScreen();
 void SetBottomScreen(bool on);
+
+// What GameCube controller 1 has on the 3DS. A choice is one of PAD_CHOICE_NAMES, or -1 for a
+// mapping that the user has written into GCPadNew.ini.
+constexpr int NUM_PAD_CHOICES = 10;
+constexpr const char* PAD_CHOICE_NAMES[NUM_PAD_CHOICES] = {"None", "A", "B", "X", "Y",
+                                                           "L",    "R", "ZL", "ZR", "ZL / ZR"};
+struct GCControls
+{
+  std::array<int, 7> buttons{1, 2, 3, 4, 5, 6, 9};  // A, B, X, Y, L, R, Z
+  bool swapped = false;  // the D-Pad moves the stick, and the Circle Pad is the D-Pad
+  bool operator==(const GCControls&) const = default;
+};
+GCControls GetControls();
+// Like the settings above, this needs Save().
+void SetControls(const GCControls& controls);
 
 // Puts everything in the settings menu back and saves. The controls stay.
 void ResetToDefaults();
