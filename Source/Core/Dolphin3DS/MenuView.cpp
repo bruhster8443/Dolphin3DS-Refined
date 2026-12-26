@@ -46,18 +46,24 @@ constexpr int OPTION_PITCH = 40;
 constexpr int VISIBLE_OPTIONS = 4;
 constexpr int CLOCK_STEP = 5;
 
-// The status panel of a running game, the gear under it and the switch that hides them.
-constexpr int PANEL_X = 158;
-constexpr int PANEL_Y = 2;
-constexpr int PANEL_W = 160;
-constexpr int PANEL_H = 192;
-constexpr int PANEL_COLUMNS = 19;
-constexpr int GEAR_BOX_Y = 197;
-constexpr int GEAR_BOX_H = 39;
-constexpr int TOGGLE_X = 3;
-constexpr int TOGGLE_Y = 212;
-constexpr int TOGGLE_W = 55;
-constexpr int TOGGLE_H = 24;
+// While a game runs, after the concept drawings.
+constexpr UI::Color NIGHT{0, 22, 48};
+constexpr UI::Color NAVY{0, 32, 70};
+constexpr UI::Color NAVY_BRIGHT{0, 48, 101};
+constexpr UI::Color CYAN{0, 255, 255};
+constexpr UI::Color PLAY{74, 134, 232};
+constexpr UI::Color WHITE_TEXT{255, 255, 255};
+constexpr UI::Color SOFT_TEXT{160, 180, 205};
+constexpr UI::Rect HEADER{0, 0, 320, 20};
+constexpr UI::Rect FOOTER{0, 219, 320, 21};
+constexpr UI::Rect STATUS_CARD{6, 150, 308, 61};
+constexpr UI::Rect MENU_CARD{6, 32, 308, 115};
+constexpr UI::Rect MENU_PILL{81, 86, 158, 45};
+constexpr UI::Rect BOOST_SWITCH{238, 173, 62, 26};
+constexpr UI::Rect BOOST_AREA{228, 150, 86, 61};  // what a tap on the switch may hit
+constexpr UI::Rect RESUME{5, 25, 310, 45};
+constexpr UI::Rect HOME_BUTTONS[] = {
+    {3, 78, 154, 45}, {163, 78, 154, 45}, {3, 133, 154, 45}, {163, 133, 154, 45}};
 
 // A finger that moves further than this is scrolling, not tapping.
 constexpr int DRAG_DISTANCE = 8;
@@ -99,6 +105,7 @@ struct Option
   const char* const* choices = nullptr;  // for a selector
   int num_choices = 0;
   bool live = false;  // can be changed while a game runs
+  bool game_only = false;
 };
 struct Category
 {
@@ -129,9 +136,11 @@ constexpr Category PAGES[M::NUM_PAGES] = {
       {"Screen size", "Shape of the picture", M::SCREEN_SIZE, 0, -1, Kind::Selector,
        SCREEN_CHOICES, 2, true}}},
     {"Emulator",
-     3,
+     4,
      {{"Frameskip", "Frames left undrawn", M::FRAMESKIP, 0, -1, Kind::Selector,
        FRAMESKIP_CHOICES, 5, true},
+      {"Bottom screen", "Off: tap or SELECT for menu", M::BOTTOM_SCREEN, TOGGLE, -1, Kind::Switch,
+       nullptr, 0, true, true},
       {"VI Skip", "Risky: games may freeze", M::VI_SKIP, TOGGLE},
       {"Reset to defaults", "Restores every setting", 0, 0, -1, Kind::Button}}},
     {"Controls", 0, {}},
@@ -192,7 +201,7 @@ void MenuView::LeaveGame()
 void MenuView::SetStats(const Stats& stats)
 {
   m_stats = stats;
-  if (!m_in_settings && m_show_panel)
+  if (!m_in_settings)
     m_dirty = true;
 }
 
@@ -203,7 +212,7 @@ std::vector<int> MenuView::Rows(int page) const
   {
     const Option& option = PAGES[page].options[i];
     const bool other_console = option.console >= 0 && option.console != (m_game_info.wii ? 1 : 0);
-    if (!m_in_game || (option.live && !other_console))
+    if (m_in_game ? option.live && !other_console : !option.game_only)
       rows.push_back(i);
   }
   return rows;
@@ -224,7 +233,7 @@ void MenuView::SetNotice(std::string notice)
 void MenuView::ShowSettings(bool show)
 {
   m_in_settings = show;
-  m_category = 0;
+  m_category = m_in_game ? -1 : 0;
   ShowPage(PAGE_HOME);
 }
 
@@ -265,6 +274,32 @@ void MenuView::MoveRow(int delta)
     m_dirty = true;
   m_row = row;
   m_first_row = std::clamp(m_first_row, std::max(m_row - VISIBLE_OPTIONS + 1, 0), m_row);
+}
+
+// In a game: "Resume Game", and under it the categories in two columns.
+MenuView::Action MenuView::MoveHome(const Input& input)
+{
+  if (input.back)
+    return Back();
+  int item = m_category;
+  if (input.down)
+    item = item < 0 ? PAGE_CPU : item < 2 ? item + 2 : item;
+  if (input.up)
+    item = item >= 2 ? item - 2 : -1;
+  if ((input.left || input.right) && item >= 0)
+    item = input.right ? (item | 1) : (item & ~1);
+  if (item != m_category)
+    m_dirty = true;
+  m_category = item;
+  return input.accept ? EnterHomeItem() : Action::None;
+}
+
+MenuView::Action MenuView::EnterHomeItem()
+{
+  if (m_category < 0)
+    return Back();
+  ShowPage(m_category);
+  return Action::None;
 }
 
 // Dragging scrolls the list on the screen, an entry at a time.
@@ -376,19 +411,13 @@ MenuView::Action MenuView::TapPopup(int x, int y)
   return Pick((y - first) / CHOICE_PITCH);
 }
 
+// Anywhere but on the Boost switch opens the menu.
 MenuView::Action MenuView::TapGame(int x, int y)
 {
-  if (x < 140 && y >= TOGGLE_Y - 6)
-  {
-    m_show_panel = !m_show_panel;
-    m_dirty = true;
-  }
-  else if (m_show_panel && x >= PANEL_X && y >= GEAR_BOX_Y)
-  {
-    ShowSettings(true);
-    return Action::OpenSettings;
-  }
-  return Action::None;
+  if (m_choices[BOTTOM_SCREEN] != 0 && BOOST_AREA.Contains(x, y))
+    return Action::ToggleBoost;
+  ShowSettings(true);
+  return Action::OpenSettings;
 }
 
 MenuView::Action MenuView::Tap(int x, int y)
@@ -397,6 +426,21 @@ MenuView::Action MenuView::Tap(int x, int y)
     return TapPopup(x, y);
   if (m_in_game && !m_in_settings)
     return TapGame(x, y);
+
+  if (m_in_game && m_page == PAGE_HOME)
+  {
+    int item = RESUME.Contains(x, y) ? -1 : NUM_PAGES;
+    for (int i = 0; i < NUM_PAGES; ++i)
+    {
+      if (HOME_BUTTONS[i].Contains(x, y))
+        item = i;
+    }
+    if (item == NUM_PAGES)
+      return Action::None;
+    m_category = item;
+    m_dirty = true;
+    return EnterHomeItem();
+  }
 
   if (InButton(x, y))
   {
@@ -495,7 +539,12 @@ MenuView::Action MenuView::Update(const Input& input)
   }
 
   if (m_in_game && !m_in_settings)
-    return input.open_settings ? Action::StopGame : Action::None;
+  {
+    if (!input.open_settings)
+      return Action::None;
+    ShowSettings(true);
+    return Action::OpenSettings;
+  }
 
   if (input.open_settings)
   {
@@ -522,6 +571,8 @@ MenuView::Action MenuView::Update(const Input& input)
 
   if (m_in_settings)
   {
+    if (m_in_game && m_page == PAGE_HOME)
+      return MoveHome(input);
     if (input.back)
       return Back();
     MoveRow((input.down ? 1 : 0) - (input.up ? 1 : 0));
@@ -623,85 +674,228 @@ void MenuView::ScrollBar(int top, int track, int first, int visible, int count)
   Fill(317, top + (track - height) * first / (count - visible), 2, height, BLACK);
 }
 
-void MenuView::DrawGame()
+void MenuView::DrawInGame()
 {
-  if (!m_show_panel)
-    Fill(0, 0, WIDTH, HEIGHT, BLACK);
+  m_canvas.resize(WIDTH * HEIGHT);
+  UI::Canvas canvas(m_canvas.data(), WIDTH, HEIGHT);
+  if (m_in_settings)
+    DrawGameSettings(canvas);
+  else
+    DrawStatus(canvas);
 
-  // The switch: its knob is on the right while the panel shows.
-  Box(TOGGLE_X, TOGGLE_Y, TOGGLE_W, TOGGLE_H, SWITCH_OFF);
-  Box(m_show_panel ? TOGGLE_X + TOGGLE_W - 22 : TOGGLE_X + 2, TOGGLE_Y + 2, 20, 20, WHITE);
-  Text(TOGGLE_X + TOGGLE_W + 6, TOGGLE_Y + 8, "UI Toggle", 9, m_show_panel ? BLACK : WHITE);
-  if (!m_show_panel)
+  // The canvas has RGB565 in columns from the bottom up, the menu RGB in rows from the top.
+  for (int x = 0; x < WIDTH; ++x)
+  {
+    for (int y = 0; y < HEIGHT; ++y)
+    {
+      const std::uint32_t pixel = m_canvas[x * HEIGHT + (HEIGHT - 1 - y)];
+      const std::uint32_t red = pixel >> 11, green = (pixel >> 5) & 0x3f, blue = pixel & 0x1f;
+      m_pixels[y * WIDTH + x] = ((red << 3 | red >> 2) << 16) |
+                                ((green << 2 | green >> 4) << 8) | (blue << 3 | blue >> 2);
+    }
+  }
+}
+
+void MenuView::DrawStatus(UI::Canvas& canvas)
+{
+  using UI::Align;
+  using UI::Font;
+
+  if (m_choices[BOTTOM_SCREEN] == 0)
+  {
+    canvas.FillRect({0, 0, WIDTH, HEIGHT}, {0, 0, 0});
+    // Errors, and that the game is being saved, still have to be seen.
+    if (!m_stats.message.empty())
+      canvas.DrawParagraph({16, 90, 288, 90}, ToAscii(m_stats.message), Font::Body, SOFT_TEXT,
+                           Align::Center);
     return;
+  }
 
-  Box(PANEL_X, PANEL_Y, PANEL_W, PANEL_H, PANEL);
-  const auto line = [this](int y, const std::string& text) {
-    Text(PANEL_X + 4, y, text, PANEL_COLUMNS);
-  };
+  canvas.FillRect({0, 0, WIDTH, HEIGHT}, NIGHT);
+  canvas.FillRect(HEADER, NAVY);
+  canvas.DrawTextIn(HEADER.Shrink(10, 0), UI::Shorten(m_game_info.title, Font::Strong, 300),
+                    Font::Strong, WHITE_TEXT);
+
+  canvas.FillRoundedRect(MENU_CARD, 20, NAVY);
+  if (m_stats.message.empty())
+  {
+    canvas.DrawTextIn({6, 44, 308, 28}, "Touch here or press SELECT", Font::Title, WHITE_TEXT,
+                      Align::Center);
+  }
+  else
+  {
+    canvas.DrawParagraph({18, 38, 284, 46}, ToAscii(m_stats.message), Font::Body, WHITE_TEXT,
+                         Align::Center);
+  }
+  // The button, lighter at the top.
+  for (int y = 0; y < MENU_PILL.height; ++y)
+  {
+    canvas.SetClip({MENU_PILL.x, MENU_PILL.y + y, MENU_PILL.width, 1});
+    const int share = MENU_PILL.height - 1 - y;
+    canvas.FillRoundedRect(MENU_PILL, MENU_PILL.height / 2,
+                           {static_cast<u8>(144 * share / MENU_PILL.height), 255,
+                            static_cast<u8>(110 * share / MENU_PILL.height)});
+  }
+  canvas.ResetClip();
+  canvas.DrawTextIn(MENU_PILL, "Menu", Font::Title, WHITE_TEXT, Align::Center);
+
   const auto number = [](const char* format, double value) {
     char buffer[32] = "--";
     if (value >= 0)
       std::snprintf(buffer, sizeof(buffer), format, value);
     return std::string(buffer);
   };
-  line(10, "FPS: " + number("%.1f", m_stats.fps));
-  line(32, "Speed: " + number("%.1f", m_stats.speed) + "%");
-  line(54, "Free Memory: " + number("%.0f", m_stats.free_mb) + " MB");
+  const double rate = m_stats.refresh_rate > 0 ? m_stats.refresh_rate : -1;
+  const double vi = rate > 0 && m_stats.speed >= 0 ? rate * m_stats.speed / 100.0 : -1;
+  canvas.FillRoundedRect(STATUS_CARD, 18, NAVY);
+  canvas.DrawTextIn({10, 157, 82, 18}, "Speed", Font::Title, WHITE_TEXT, Align::Center);
+  canvas.DrawTextIn({10, 182, 82, 18}, number("%.0f", m_stats.speed) + "%", Font::Title,
+                    WHITE_TEXT, Align::Center);
+  canvas.DrawTextIn({92, 156, 136, 18}, number("%.1f", vi) + " of " + number("%.2f", rate) + " VI/s",
+                    Font::Strong, WHITE_TEXT, Align::Center);
+  canvas.DrawTextIn({92, 186, 136, 18},
+                    number("%.0f", m_stats.fps) + " of " + number("%.0f", rate) + " FPS",
+                    Font::Strong, WHITE_TEXT, Align::Center);
 
-  std::string time = "--";
-  if (m_stats.game_seconds >= 0)
-  {
-    const unsigned tenths = static_cast<unsigned>(m_stats.game_seconds * 10);
-    char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%u:%02u:%u", tenths / 600, tenths / 10 % 60,
-                  tenths % 10);
-    time = buffer;
-  }
-  line(76, "Game Time: " + time);
-  if (!m_stats.boost.empty())
-    line(98, "Boost: " + m_stats.boost);
+  // "On 23%" and the like, or "Watching" while it finds out what to leave out.
+  const std::string boost = m_stats.boost.empty() ? "Off" : m_stats.boost;
+  const bool on = boost.starts_with("On") || boost == "Watching";
+  canvas.DrawTextIn({228, 153, 84, 18}, "Boost Mode", Font::Strong, WHITE_TEXT, Align::Center);
+  canvas.FillRoundedRect(BOOST_SWITCH, BOOST_SWITCH.height / 2, on ? PLAY : NAVY_BRIGHT);
+  canvas.FillCircle(on ? BOOST_SWITCH.Right() - 13 : BOOST_SWITCH.x + 13, BOOST_SWITCH.CenterY(),
+                    11, NIGHT);
 
-  // A long title takes a second line.
-  std::string title = m_game_info.title;
-  if (title.size() > PANEL_COLUMNS)
-  {
-    std::size_t split = title.rfind(' ', PANEL_COLUMNS);
-    if (split == std::string::npos || split == 0)
-      split = PANEL_COLUMNS;
-    line(120, title.substr(0, split));
-    title.erase(0, split);
-    title.erase(0, title.find_first_not_of(' '));
-    line(131, title);
-  }
-  else
-  {
-    line(125, title);
-  }
-  line(153, m_game_info.console);
-  line(175, m_game_info.game_id.empty() ? "No game ID" : m_game_info.game_id);
+  canvas.FillRect(FOOTER, NAVY);
+  canvas.DrawTextIn(FOOTER.Shrink(6, 0), "Hold SELECT: Stop Game", Font::Body, WHITE_TEXT);
+  canvas.DrawTextIn(FOOTER.Shrink(6, 0), "Boost: " + (boost == "Off" ? "OFF" : boost), Font::Body,
+                    WHITE_TEXT, Align::Right);
+}
 
-  // The empty half: how to use SELECT, and what Dolphin has to say.
-  Text(4, 8, "SELECT: Boost", 18);
-  Text(4, 20, "Hold SELECT: Stop", 18);
-  std::string message = ToAscii(m_stats.message);
-  for (int y = 40; y < TOGGLE_Y - 12 && !message.empty(); y += 10)
+void MenuView::DrawGameSettings(UI::Canvas& canvas)
+{
+  using UI::Align;
+  using UI::Font;
+
+  canvas.FillRect({0, 0, WIDTH, HEIGHT}, NIGHT);
+  canvas.FillRect(HEADER, NAVY);
+  const std::string title = m_page == PAGE_HOME ?
+                                m_game_info.title :
+                                std::string(PAGES[m_page].name) + " - " + m_game_info.title;
+  canvas.DrawTextIn(HEADER.Shrink(10, 0), UI::Shorten(title, Font::Strong, 300), Font::Strong,
+                    WHITE_TEXT);
+
+  if (m_page == PAGE_HOME)
   {
-    constexpr std::size_t COLUMNS = 18;
-    std::size_t split = message.size();
-    if (split > COLUMNS)
+    const auto button = [&canvas](const UI::Rect& rect, bool selected) {
+      canvas.FillRoundedRect(rect, 8, NAVY);
+      if (selected)
+        canvas.DrawRoundedFrame(rect, 8, 3, CYAN);
+    };
+    button(RESUME, m_category < 0);
+    canvas.FillCircle(84, RESUME.CenterY(), 13, PLAY);
+    // The triangle on it.
+    for (int x = 0; x < 14; ++x)
     {
-      split = message.rfind(' ', COLUMNS);
-      if (split == std::string::npos || split == 0)
-        split = COLUMNS;
+      const float half = 9.0f * (14 - x) / 14;
+      canvas.FillColumn(80 + x, RESUME.CenterY() - half,
+                        RESUME.CenterY() + static_cast<int>(half + 0.5f), WHITE_TEXT);
     }
-    Text(4, y, message.substr(0, split), COLUMNS);
-    message.erase(0, split);
-    message.erase(0, message.find_first_not_of(' '));
+    canvas.DrawTextIn({107, RESUME.y, 150, RESUME.height}, "Resume Game", Font::Title, WHITE_TEXT);
+    for (int i = 0; i < NUM_PAGES; ++i)
+    {
+      button(HOME_BUTTONS[i], i == m_category);
+      canvas.DrawTextIn(HOME_BUTTONS[i].Shrink(8, 0),
+                        i == PAGE_VIDEO_AUDIO ? "Video / Audio" : PAGES[i].name, Font::Title,
+                        WHITE_TEXT);
+    }
+    canvas.FillRect(FOOTER, NAVY);
+    canvas.DrawTextIn(FOOTER.Shrink(4, 0), "A: Enter   B: Resume", Font::Body, WHITE_TEXT);
+    return;
   }
 
-  Box(PANEL_X, GEAR_BOX_Y, PANEL_W, GEAR_BOX_H, PANEL);
-  Gear(PANEL_X + PANEL_W / 2, GEAR_BOX_Y + GEAR_BOX_H / 2);
+  // A category: the same layout as in the menu without a game.
+  const Category& page = PAGES[m_page];
+  const std::vector<int> rows = Rows(m_page);
+  const int count = static_cast<int>(rows.size());
+  bool on_clock = false;
+  if (count == 0)
+  {
+    canvas.DrawTextIn({0, 90, WIDTH, 40}, "Nothing to change while playing", Font::Body, SOFT_TEXT,
+                      Align::Center);
+  }
+  for (int slot = 0; slot < VISIBLE_OPTIONS && m_first_row + slot < count; ++slot)
+  {
+    const int i = m_first_row + slot;
+    const Option& option = page.options[rows[i]];
+    const UI::Rect row{ROW_X, OPTION_Y + slot * OPTION_PITCH, ROW_W, OPTION_H};
+    canvas.FillRoundedRect(row, 7, NAVY);
+    if (i == m_row)
+    {
+      canvas.DrawRoundedFrame(row, 7, 2, CYAN);
+      on_clock = option.kind == Kind::Clock;
+    }
+    std::string description = option.description;
+    const UI::Rect box{216, row.y + 6, 88, 20};
+    if (option.kind == Kind::Selector)
+    {
+      canvas.FillRoundedRect(box, 10, NAVY_BRIGHT);
+      canvas.DrawTextIn(
+          box, option.choices[std::clamp(m_choices[option.setting], 0, option.num_choices - 1)],
+          Font::Body, WHITE_TEXT, Align::Center);
+    }
+    else if (option.kind == Kind::Clock)
+    {
+      const int percent = m_clocks[option.console];
+      description = percent == 100 ? "Normal speed" : "Underclocked";
+      canvas.FillRoundedRect(box, 10, NAVY_BRIGHT);
+      canvas.DrawTextIn(box.Shrink(8, 0), "<", Font::Strong, WHITE_TEXT);
+      canvas.DrawTextIn(box.Shrink(8, 0), ">", Font::Strong, WHITE_TEXT, Align::Right);
+      canvas.DrawTextIn(box, std::to_string(percent) + "%", Font::Body, WHITE_TEXT, Align::Center);
+    }
+    else
+    {
+      const bool on = m_choices[option.setting] != 0;
+      const UI::Rect track{264, row.y + 7, 40, 18};
+      canvas.FillRoundedRect(track, 9, on ? PLAY : NAVY_BRIGHT);
+      canvas.FillCircle(on ? track.Right() - 9 : track.x + 9, track.CenterY(), 7, WHITE_TEXT);
+    }
+    canvas.DrawTextIn({row.x + 8, row.y + 2, 200, 15}, option.name, Font::Strong, WHITE_TEXT);
+    canvas.DrawTextIn({row.x + 8, row.y + 17, 200, 13},
+                      UI::Shorten(description, Font::Small, 196), Font::Small, SOFT_TEXT);
+  }
+
+  canvas.FillRect({0, 200, WIDTH, 40}, NAVY);
+  const char* controls = m_popup >= 0 ? "A: Select    B: Close" :
+                         on_clock || count == 0 ? "B: Back" : "A: Select    B: Back";
+  canvas.DrawTextIn({8, 203, 260, 17}, controls, Font::Body, WHITE_TEXT);
+  canvas.DrawTextIn({8, 220, 260, 17}, on_clock ? "Left/Right: 5%" : "SELECT: Resume", Font::Body,
+                    SOFT_TEXT);
+  canvas.FillCircle(BUTTON_X, BUTTON_Y, BUTTON_R, NAVY_BRIGHT);
+  canvas.DrawIcon(BUTTON_X, BUTTON_Y, UI::Icon::Back, UI::IconSize::Small, WHITE_TEXT);
+  if (m_popup >= 0)
+    DrawGamePopup(canvas);
+}
+
+void MenuView::DrawGamePopup(UI::Canvas& canvas)
+{
+  const Option& option = PAGES[m_page].options[Rows(m_page)[m_popup]];
+  const int height = PopupHeight(option.num_choices);
+  const int top = (HEIGHT - height) / 2;
+  const UI::Rect popup{POPUP_X, top, POPUP_W, height};
+  canvas.FillRoundedRect(popup, 10, NAVY_BRIGHT);
+  canvas.DrawTextIn({POPUP_X, top + 3, POPUP_W, 18}, option.name, UI::Font::Strong, WHITE_TEXT,
+                    UI::Align::Center);
+  for (int i = 0; i < option.num_choices; ++i)
+  {
+    const UI::Rect choice{POPUP_X + 8, top + POPUP_TITLE_H + i * CHOICE_PITCH, POPUP_W - 16,
+                          CHOICE_H};
+    canvas.FillRoundedRect(choice, 7, NAVY);
+    if (i == m_popup_row)
+      canvas.DrawRoundedFrame(choice, 7, 2, CYAN);
+    canvas.DrawTextIn(choice.Shrink(10, 0), option.choices[i], UI::Font::Body, WHITE_TEXT);
+    if (i == m_choices[option.setting])
+      canvas.FillCircle(choice.Right() - 14, choice.CenterY(), 5, PLAY);
+  }
 }
 
 void MenuView::DrawPopup()
@@ -729,9 +923,9 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
   m_font = font;
   Fill(0, 0, WIDTH, HEIGHT, BACKGROUND);
 
-  if (m_in_game && !m_in_settings)
+  if (m_in_game)
   {
-    DrawGame();
+    DrawInGame();
   }
   else if (m_in_settings)
   {
@@ -782,18 +976,8 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
           const int percent = m_clocks[option.console];
           description = percent == 100 ? "Normal speed" : "Underclocked";
           const std::string value = std::to_string(percent) + "%";
-          if (m_in_game)
-          {
-            Box(216, y + 6, 88, 20, WHITE);
-            Text(222, y + 12, "<", 1);
-            Text(290, y + 12, ">", 1);
-            Text(260 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
-          }
-          else
-          {
-            Box(248, y + 6, 56, 20, WHITE);
-            Text(276 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
-          }
+          Box(248, y + 6, 56, 20, WHITE);
+          Text(276 - 4 * static_cast<int>(value.size()), y + 12, value, 4);
         }
         else
         {
@@ -802,7 +986,7 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
           Box(260, y + 8, 40, 16, on ? SWITCH_ON : SWITCH_OFF);
           Box(on ? 285 : 261, y + 9, 14, 14, WHITE);
         }
-        Text(ROW_X + 7, y + 19, description, option.kind == Kind::Selector || (m_in_game && option.kind == Kind::Clock) ? 25 : 29,
+        Text(ROW_X + 7, y + 19, description, option.kind == Kind::Selector ? 25 : 29,
              0x444444);
       }
       ScrollBar(OPTION_Y, VISIBLE_OPTIONS * OPTION_PITCH - (OPTION_PITCH - OPTION_H), m_first_row,
@@ -816,14 +1000,14 @@ const std::vector<std::uint32_t>& MenuView::Draw(const std::uint8_t* font)
     else if (m_page == PAGE_CONTROLS)
       controls = "B: Back";
     else if (on_clock)
-      controls = m_in_game ? "B: Back" : "A: Type value  B: Back";
+      controls = "A: Type value  B: Back";
     if (m_popup >= 0)
       controls = "A: Select    B: Close";
     Text(12, 210, controls, 32);
     if (!m_notice.empty())
       Text(12, 224, m_notice, 33);
     else
-      Text(12, 224, on_clock ? "Left/Right: 5%" : m_in_game ? "SELECT: Resume" : "SELECT: Games", 32);
+      Text(12, 224, on_clock ? "Left/Right: 5%" : "SELECT: Games", 32);
     Box(BUTTON_X - BUTTON_R, BUTTON_Y - BUTTON_R, 2 * BUTTON_R, 2 * BUTTON_R, PANEL);
     Text(BUTTON_X - 8, BUTTON_Y - 4, "<-", 2);
     if (m_popup >= 0)

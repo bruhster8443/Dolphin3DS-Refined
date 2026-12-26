@@ -121,6 +121,7 @@ void LoadSettings(MenuView* menu)
   menu->SetChoice(Menu::FRAMESKIP, Settings::GetFrameskip());
   menu->SetChoice(Menu::SCREEN_SIZE, Settings::GetStretched());
   menu->SetChoice(Menu::VI_SKIP, Settings::GetVISkip());
+  menu->SetChoice(Menu::BOTTOM_SCREEN, Settings::GetBottomScreen());
   menu->SetClock(0, Settings::GetCPUClock(false));
   menu->SetClock(1, Settings::GetCPUClock(true));
 }
@@ -221,7 +222,7 @@ public:
       }
       case MenuView::Action::OpenSettings:
       case MenuView::Action::CloseSettings:
-      case MenuView::Action::StopGame:
+      case MenuView::Action::ToggleBoost:
       case MenuView::Action::None:
         break;
       }
@@ -318,6 +319,9 @@ void SaveChange(const MenuView& menu)
     break;
   case Menu::SCREEN_SIZE:
     Settings::SetStretched(choice != 0);
+    break;
+  case Menu::BOTTOM_SCREEN:
+    Settings::SetBottomScreen(choice != 0);
     break;
   case Menu::VI_SKIP:
     Settings::SetVISkip(choice != 0);

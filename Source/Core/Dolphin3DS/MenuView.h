@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Dolphin3DS/Settings.h"
+#include "Dolphin3DS/UI/Canvas.h"
 
 // The bottom screen: the menu with the game list and the settings, and while a game runs its
 // status panel and the settings that can be changed then.
@@ -39,6 +40,7 @@ public:
     FRAMESKIP,  // 0 = off, 1 to 3 frames, 4 = auto
     SCREEN_SIZE,  // 0 = 4:3, 1 = stretched
     VI_SKIP,      // 0 = off, 1 = on
+    BOTTOM_SCREEN,  // while a game runs: 0 = black, 1 = shows the status
     NUM_SETTINGS,
   };
 
@@ -62,9 +64,8 @@ public:
   {
     double fps = -1;
     double speed = -1;  // percent
-    int free_mb = -1;
-    double game_seconds = -1;
-    std::string boost;    // "On 23%" and the like; empty: not shown
+    double refresh_rate = -1;  // the console's video interrupts per second at full speed
+    std::string boost;    // "Off", "On 23%" and the like
     std::string message;  // what Dolphin is doing, or what is wrong; may be empty
   };
 
@@ -94,7 +95,7 @@ public:
     ResetDefaults,  // put every setting back and tell the menu the new values
     OpenSettings,   // in a game: pause it
     CloseSettings,  // in a game: let it go on
-    StopGame,
+    ToggleBoost,
   };
 
   void SetGames(std::vector<Game> games, std::string games_dir);
@@ -148,7 +149,13 @@ private:
   std::vector<int> Rows(int page) const;
   Action StepClock(int console, int delta);
   Action TapGame(int x, int y);
-  void DrawGame();
+  Action MoveHome(const Input& input);
+  Action EnterHomeItem();
+  // While a game runs, the screens are drawn with the app's own letters and shapes.
+  void DrawInGame();
+  void DrawStatus(UI::Canvas& canvas);
+  void DrawGameSettings(UI::Canvas& canvas);
+  void DrawGamePopup(UI::Canvas& canvas);
   void MoveRow(int delta);
   Action Tap(int x, int y);
   Action Select(int row);
@@ -165,7 +172,6 @@ private:
   void ScrollBar(int top, int track, int first, int visible, int count);
 
   bool m_in_game = false;
-  bool m_show_panel = true;  // otherwise the screen is black but for the switch
   GameInfo m_game_info;
   Stats m_stats;
 
@@ -176,7 +182,7 @@ private:
 
   bool m_in_settings = false;
   int m_page = PAGE_HOME;
-  int m_category = 0;  // the cursor in the list of categories
+  int m_category = 0;  // the cursor in the list of categories; in a game, -1 = "Resume Game"
   int m_edited_setting = 0;
   int m_row = 0;
   int m_first_row = 0;  // first setting on the screen
@@ -199,5 +205,6 @@ private:
   bool m_dirty = true;
   std::vector<std::uint32_t> m_pixels = std::vector<std::uint32_t>(WIDTH * HEIGHT);
   const std::uint8_t* m_font = nullptr;
+  std::vector<std::uint16_t> m_canvas;  // for DrawInGame()
 };
 }  // namespace Dolphin3DS

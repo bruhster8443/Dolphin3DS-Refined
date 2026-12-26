@@ -39,6 +39,7 @@
 #include "Core/ConfigLoaders/BaseConfigLoader.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
+#include "Core/HW/VideoInterface.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/PowerPC/CPUCoreBase.h"
 #include "Core/PowerPC/DrawCode/Skipper.h"
@@ -427,7 +428,7 @@ private:
   std::string m_speeds;  // since the last report
 };
 
-// SELECT while a game runs: a tap makes the game faster, holding it down stops the game.
+// SELECT while a game runs: a tap opens the menu, holding it down stops the game.
 class SelectButton
 {
 public:
@@ -508,8 +509,7 @@ public:
   void Update(const LoadReport::Progress& progress)
   {
     WatchFrames();
-    m_stats.game_seconds = progress.game_seconds;
-    m_stats.free_mb = static_cast<int>(osGetMemRegionFree(MEMREGION_APPLICATION) >> 20);
+    m_stats.refresh_rate = m_system.GetVideoInterface().GetTargetRefreshRate();
     if (m_last_progress)
     {
       const double seconds = std::max(progress.seconds - m_last_progress->seconds, 0.001);
@@ -521,6 +521,13 @@ public:
     m_last_progress = progress;
     m_stats.boost = DescribeBoost(m_system);
     m_stats.message = FindProblem();
+    Dolphin3DS::Menu::View().SetStats(m_stats);
+  }
+
+  // Right after the Boost switch was tapped.
+  void UpdateBoost()
+  {
+    m_stats.boost = DescribeBoost(m_system);
     Dolphin3DS::Menu::View().SetStats(m_stats);
   }
 
@@ -755,8 +762,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     hidScanInput();
     using Action = Dolphin3DS::MenuView::Action;
     Dolphin3DS::MenuView::Input input = Menu::ReadInput();
-    // SELECT: a tap turns Boost on or off, holding it stops the game. While the in-game settings
-    // are up, it closes them instead.
+    // SELECT: a tap opens the menu, holding it stops the game. While the menu is up, it closes it.
     SelectButton::Action select = SelectButton::Action::None;
     if (view.InGameSettings())
     {
@@ -765,12 +771,13 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     else
     {
       select = select_button.Update(osGetTime());
-      input.open_settings = false;
+      input.open_settings = select == SelectButton::Action::Tap;
     }
+    bool toggle_boost = false;
     switch (view.Update(input))
     {
-    case Action::StopGame:
-      s_stop_requested = true;
+    case Action::ToggleBoost:
+      toggle_boost = true;
       break;
     case Action::OpenSettings:
       // The game waits, and gets none of the buttons, while its settings are up.
@@ -806,12 +813,13 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
       s_stop_requested = true;
     if (s_stop_requested)
       break;
-    if (select == SelectButton::Action::Tap && !paused && IsJitRunning(system) &&
+    if (toggle_boost && !paused && IsJitRunning(system) &&
         DrawCode::Skipper::GetState() != DrawCode::State::Recording)
     {
       // First, a report about the time before that, to compare it with the next one.
       log_profile(NUM_TRACE_ENTRIES);
       DrawCode::Skipper::Toggle();
+      monitor->UpdateBoost();
     }
 
     Core::HostDispatchJobs(system);

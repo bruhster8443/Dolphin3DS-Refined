@@ -38,8 +38,8 @@ Upstream's engine with its own screens:
   `sdmc:/3ds/Dolphin/Covers/` as `<game ID>.png`, or the game's banner is shown.
 - **Settings:** CPU core, renderer, dual core, virtual GameCube and Wii CPU clocks, audio, screen
   size, frameskip, VI Skip and reset to defaults.
-- **In a game:** status panel and in-game settings. Tap SELECT to turn Boost on or off, hold it to
-  stop the game.
+- **In a game:** status screen with a Boost switch, and a menu (tap the screen or SELECT). The
+  bottom screen can be left black. Hold SELECT to stop the game.
 
 ## Features
 
@@ -111,7 +111,7 @@ there until you make it.
 ## Boost
 
 A game prepares every frame down to the last polygon, also those that Dolphin3DS doesn't show. Boost saves
-that work. To switch it on, **tap SELECT** while a game runs:
+that work. To switch it on, tap the **Boost Mode** switch on the bottom screen while a game runs:
 
 1. The game stands still for some seconds, while Dolphin3DS watches what each of its functions does.
 2. After that, the functions that only draw are left out in every frame that isn't shown.
@@ -120,7 +120,7 @@ Each part of a game has drawing code of its own, so Boost watches again when it 
 why the game stands still a few more times at first. Boost remembers what it has learned about each game, and
 that it's on.
 
-If something goes wrong with it, tap SELECT again to switch it off.
+If something goes wrong with it, tap the switch again to switch it off.
 
 ## Controls
 
@@ -139,7 +139,7 @@ If something goes wrong with it, tap SELECT again to switch it off.
 | Circle Pad | Control Stick | Nunchuk stick |
 | C-Stick | C-Stick | Flick it to shake |
 | Touch screen | | Pointer |
-| **SELECT, a tap** | **[Boost](#boost)** | **[Boost](#boost)** |
+| **SELECT, a tap** | **The menu** | **The menu** |
 | **SELECT, held** | **Back to the game list** | **Back to the game list** |
 
 Hold SELECT before you turn the console off: that's when the game's compiled code goes to the SD card, which
@@ -178,7 +178,7 @@ Press **X** in the game list. Dolphin3DS remembers your choices.
 
 | Problem | What to try |
 | --- | --- |
-| Something goes wrong with Boost | Tap **SELECT** again to switch it off. If the game doesn't get that far any more, delete the folder `sdmc:/3ds/Dolphin/Cache/Boost/`. |
+| Something goes wrong with Boost | Tap the **Boost Mode** switch again to turn it off. If the game doesn't get that far any more, delete the folder `sdmc:/3ds/Dolphin/Cache/Boost/`. |
 | A game crashes, freezes or behaves strangely | Set **Game code** to `JIT, compatible` in the [settings](#settings). |
 | A game goes wrong every time, but it didn't before | Delete the folder `sdmc:/3ds/Dolphin/Cache/JIT/`. Dolphin3DS compiles the game's code again. |
 | Something looks wrong | Set **Graphics** to `3DS GPU, compatible`. If it's still wrong, `Software` shows whether the 3DS GPU is to blame. |

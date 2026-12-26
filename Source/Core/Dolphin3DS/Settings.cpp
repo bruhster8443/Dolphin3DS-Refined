@@ -42,6 +42,7 @@ const Config::Info<int> WII_CPU_CLOCK{{Config::System::Main, "Dolphin3DS", "WiiC
 const Config::Info<int> FRAMESKIP{{Config::System::Main, "Dolphin3DS", "Frameskip"},
                                   FRAMESKIP_AUTO};
 const Config::Info<bool> STRETCHED{{Config::System::Main, "Dolphin3DS", "Stretched"}, false};
+const Config::Info<bool> BOTTOM_SCREEN{{Config::System::Main, "Dolphin3DS", "BottomScreen"}, true};
 }  // namespace
 
 std::string CoversDir()
@@ -434,6 +435,16 @@ void ApplyScreenSize()
   SW::CTRGPU::SetStretched(GetStretched());
 }
 
+bool GetBottomScreen()
+{
+  return Config::Get(BOTTOM_SCREEN);
+}
+
+void SetBottomScreen(bool on)
+{
+  Config::SetBase(BOTTOM_SCREEN, on);
+}
+
 bool GetVISkip()
 {
   return Config::Get(Config::GFX_HACK_VI_SKIP);
@@ -486,6 +497,7 @@ void ResetToDefaults()
   SetFrameskip(FRAMESKIP_AUTO);
   SetStretched(false);
   SetVISkip(false);
+  SetBottomScreen(true);
   Config::Save();
 }
 }  // namespace Dolphin3DS::Settings

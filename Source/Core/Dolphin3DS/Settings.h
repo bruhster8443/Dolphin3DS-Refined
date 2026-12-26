@@ -118,6 +118,10 @@ void ApplyScreenSize();
 bool GetVISkip();
 void SetVISkip(bool on);
 
+// Whether the bottom screen shows the status while a game runs, or stays black.
+bool GetBottomScreen();
+void SetBottomScreen(bool on);
+
 // Puts everything in the settings menu back and saves. The controls stay.
 void ResetToDefaults();
 
