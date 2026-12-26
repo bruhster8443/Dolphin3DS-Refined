@@ -40,3 +40,11 @@ jobs:
           name: Dolphin3DS-cia
           path: build-3ds/Dolphin3DS.cia
           if-no-files-found: error
+
+      # Turns the addresses in a crash dump or dolphin.log of this build into names of functions
+      # (Tools/Dolphin3DS/crash-dump.py). It isn't needed to play.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dolphin3DS-elf-for-crash-dumps
+          path: build-3ds/**/*.elf
+          if-no-files-found: warn
