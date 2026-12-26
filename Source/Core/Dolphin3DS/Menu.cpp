@@ -71,7 +71,7 @@ public:
       m_view.SetArt(art.rgba.data(), art.width, art.height);
   }
 
-  void Draw(UI::Canvas& canvas) { canvas.CopyRgb(m_view.Draw(consoleGetDefault()->font.gfx).data()); }
+  void Draw(UI::Canvas& canvas) { m_view.Draw(canvas); }
 
 private:
   TopView m_view;
@@ -81,7 +81,7 @@ private:
 
 void DrawView()
 {
-  const std::vector<std::uint32_t>& pixels = View().Draw(consoleGetDefault()->font.gfx);
+  const std::vector<std::uint32_t>& pixels = View().Draw();
   Display::Picture(Screen::Bottom).GetCanvas().CopyRgb(pixels.data());
 }
 

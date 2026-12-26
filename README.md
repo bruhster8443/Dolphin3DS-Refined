@@ -73,7 +73,7 @@ Upstream's engine with its own screens:
 - A **New** 3DS, New 3DS XL or New 2DS XL. The old models don't have enough memory.
 - Custom firmware with a current [Luma3DS](https://github.com/LumaTeam/Luma3DS)
   ([how to install it](https://3ds.hacks.guide))
-- Your own GameCube and Wii games as files (`.iso` `.gcm` `.ciso` `.gcz` `.rvz` `.wia` `.wbfs` `.tgc`
+- Your own GameCube and Wii games as files (`.iso` `.gcm` `.ciso` `.gcz` `.rvz` `.wia` `.wbfs` `.tgc` `.wad`
   `.dol` `.elf`). [Dolphin's guide](https://dolphin-emu.org/docs/guides/ripping-games/) shows how to
   get them from your discs.
 - For sound: the 3DS's sound firmware, `dspfirm.cdc`, which

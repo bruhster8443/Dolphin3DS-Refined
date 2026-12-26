@@ -134,9 +134,8 @@ public:
   // Call once per frame. NeedsRedraw() tells whether anything on the screen changed.
   Action Update(const Input& input);
   bool NeedsRedraw() const { return m_dirty; }
-  // font: 256 glyphs of 8x8 pixels, one byte per row, leftmost pixel in the top bit.
   // Returns WIDTH * HEIGHT pixels as 0xRRGGBB, row by row from the top.
-  const std::vector<std::uint32_t>& Draw(const std::uint8_t* font);
+  const std::vector<std::uint32_t>& Draw();
 
 private:
   void MoveCursor(int delta);
@@ -151,11 +150,10 @@ private:
   Action TapGame(int x, int y);
   Action MoveHome(const Input& input);
   Action EnterHomeItem();
-  // While a game runs, the screens are drawn with the app's own letters and shapes.
-  void DrawInGame();
+  void DrawGameList(UI::Canvas& canvas);
   void DrawStatus(UI::Canvas& canvas);
-  void DrawGameSettings(UI::Canvas& canvas);
-  void DrawGamePopup(UI::Canvas& canvas);
+  void DrawSettings(UI::Canvas& canvas);
+  void DrawPopup(UI::Canvas& canvas);
   void MoveRow(int delta);
   Action Tap(int x, int y);
   Action Select(int row);
@@ -163,13 +161,6 @@ private:
   Action Pick(int choice);
   Action TapPopup(int x, int y);
   void ClosePopup();
-  void DrawPopup();
-
-  void Fill(int x, int y, int w, int h, std::uint32_t color);
-  void Box(int x, int y, int w, int h, std::uint32_t fill);
-  void Text(int x, int y, const std::string& text, int max_chars, std::uint32_t color = 0);
-  void Gear(int cx, int cy);
-  void ScrollBar(int top, int track, int first, int visible, int count);
 
   bool m_in_game = false;
   GameInfo m_game_info;
@@ -182,7 +173,7 @@ private:
 
   bool m_in_settings = false;
   int m_page = PAGE_HOME;
-  int m_category = 0;  // the cursor in the list of categories; in a game, -1 = "Resume Game"
+  int m_category = 0;  // the cursor in the list of categories; -1 = the button above them
   int m_edited_setting = 0;
   int m_row = 0;
   int m_first_row = 0;  // first setting on the screen
@@ -204,7 +195,6 @@ private:
 
   bool m_dirty = true;
   std::vector<std::uint32_t> m_pixels = std::vector<std::uint32_t>(WIDTH * HEIGHT);
-  const std::uint8_t* m_font = nullptr;
-  std::vector<std::uint16_t> m_canvas;  // for DrawInGame()
+  std::vector<std::uint16_t> m_canvas;  // for Draw()
 };
 }  // namespace Dolphin3DS

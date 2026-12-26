@@ -543,7 +543,7 @@ public:
   {
     Dolphin3DS::MenuView& view = Dolphin3DS::Menu::View();
     if (view.NeedsRedraw())
-      m_screen.Show({.pixels = view.Draw(consoleGetDefault()->font.gfx)});
+      m_screen.Show({.pixels = view.Draw()});
   }
 
   // For how long the game hasn't shown a new picture.
@@ -666,7 +666,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   }
 
   // A .dol or .elf file says itself which console it's for.
-  bool wii_clock = entry.platform == "Wii";
+  bool wii_clock = entry.platform == "Wii" || entry.platform == "WAD";
   if (const auto* executable = std::get_if<BootParameters::Executable>(&boot->parameters))
     wii_clock = executable->reader->IsWii();
   Dolphin3DS::Settings::ApplyCPUClock(wii_clock);
@@ -844,7 +844,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
         log_profile(NUM_TRACE_ENTRIES);
       }
       LogHeapGrowth(&logged_heap_size);
-      LogInput(entry.platform == "Wii", double(now - last_tick) / 1000.0, &last_input_counts);
+      LogInput(wii_clock, double(now - last_tick) / 1000.0, &last_input_counts);
       last_tick = now;
     }
     if (!paused && now >= next_profile)

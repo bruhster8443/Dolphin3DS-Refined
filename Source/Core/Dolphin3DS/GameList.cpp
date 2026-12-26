@@ -213,7 +213,18 @@ Entry ReadGame(const std::string& path, u64 size)
     return game;
   }
   game.game_id = volume->GetGameID();
-  game.platform = volume->GetVolumeType() == DiscIO::Platform::GameCubeDisc ? "GC" : "Wii";
+  switch (volume->GetVolumeType())
+  {
+  case DiscIO::Platform::GameCubeDisc:
+    game.platform = "GC";
+    break;
+  case DiscIO::Platform::WiiWAD:
+    game.platform = "WAD";
+    break;
+  default:
+    game.platform = "Wii";
+    break;
+  }
   for (const std::string& title : {GetEnglish(volume->GetLongNames()), volume->GetInternalName()})
   {
     if (title.empty())
@@ -280,8 +291,8 @@ bool FindWiiBanner(Entry* game)
 std::vector<Entry> Scan(const std::string& directory,
                         const std::function<void(const std::string&)>& on_reading)
 {
-  static constexpr std::array<std::string_view, 10> EXTENSIONS{
-      ".iso", ".gcm", ".ciso", ".gcz", ".rvz", ".wia", ".tgc", ".dol", ".elf", ".wbfs"};
+  static constexpr std::array<std::string_view, 11> EXTENSIONS{
+      ".iso", ".gcm", ".ciso", ".gcz", ".rvz", ".wia", ".tgc", ".dol", ".elf", ".wbfs", ".wad"};
   std::map<std::string, Entry> cache = LoadCache();
   const size_t cache_size = cache.size();
 

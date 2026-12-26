@@ -21,7 +21,7 @@ struct Entry
   std::string maker;
   std::string country;
   std::string game_id;   // e.g. GALE01
-  std::string platform;  // "GC", "Wii", "DOL", or "?" if the file can't be read
+  std::string platform;  // "GC", "Wii", "WAD", "DOL", or "?" if the file can't be read
   // GameCube games have one on the disc, and Wii games in their save data. It may be empty.
   UI::Image banner;
   UI::Image small_banner;  // in the size that the list of games needs
