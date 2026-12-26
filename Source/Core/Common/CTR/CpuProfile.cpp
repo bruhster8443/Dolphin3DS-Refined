@@ -189,6 +189,11 @@ void Sample(void*)
     if (activity >= NUM_ACTIVITIES)
       continue;
     Count(s_samples[activity]);
+    // The detail changes first. If the activity follows, they may not belong together. (That can't
+    // be ruled out, see GetDetailName().)
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (mark.activity != activity)
+      continue;
     if (activity != static_cast<u32>(Activity::Game))
       CountDetail(activity, detail);
   }

@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <optional>
 #include <string>
@@ -79,7 +80,18 @@ public:
   // Returns whether the calls and functions below may have changed. If so, the blocks with them
   // have been invalidated.
   bool Update();
-  void OnNewBlock() { ++m_new_blocks; }
+  // The program got to code that wasn't compiled. That only counts the first time: the same block is
+  // compiled again and again if it had to make room for others.
+  void OnNewBlock(u32 address)
+  {
+    constexpr u32 FACTOR = 0x9E3779B1;
+    const u32 index = (address >> 2) * FACTOR >> (32 - SEEN_BLOCKS_BITS);
+    u32& word = m_seen_blocks[index / 32];
+    const u32 bit = 1U << index % 32;
+    if ((word & bit) == 0)
+      ++m_new_blocks;
+    word |= bit;
+  }
 
   // --- For the CPU thread at any time ---
 
@@ -203,6 +215,9 @@ private:
   u64 m_distance_ms = MIN_DISTANCE_MS;
   // Since the last time.
   u32 m_new_blocks = 0;
+  // By a part of their addresses: a few that share it aren't counted.
+  static constexpr u32 SEEN_BLOCKS_BITS = 18;
+  std::array<u32, (1U << SEEN_BLOCKS_BITS) / 32> m_seen_blocks{};
   bool m_has_measured = false;
   // How long the frames take in which something is skipped, compared to the others: in the last
   // seconds, before the last time, and right after it. Before the first time, that's as good as it

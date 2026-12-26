@@ -324,9 +324,13 @@ std::array<u32, Common::CTR::CpuProfile::NUM_ACTIVITIES> Common::CTR::CpuProfile
   return {1};
 }
 
+// The real one may put an activity together with the detail of another one, as it looks at them from
+// another core. The report has to cope with that.
 std::vector<Common::CTR::CpuProfile::Detail> Common::CTR::CpuProfile::GetDetails()
 {
-  return {};
+  return {{Activity::Events, 1, 1},      {Activity::Events, 0x100, 1},
+          {Activity::Interpreter, 1, 1}, {Activity::Interpreter, 0x08812340, 1},
+          {Activity::Wait, 0x08812340, 1}, {Activity::Audio, 0x7C0802A6, 1}};
 }
 
 std::string Common::CTR::CpuProfile::DescribeEvents(Core)
@@ -559,7 +563,7 @@ static void PlaceBlock(const void* begin, const void* end)
   }
   // Two rows for blocks of the usual kind and two for the hot ones, wherever the ring is.
   static u32 near_place[2]{0x50000000, 0x60000000}, far_place[2]{0x58000000, 0x68000000};
-  const bool hot = code >= g_region + g_region_size * 3 / 4;
+  const bool hot = code >= g_region + g_region_size * 4 / 5;
   static const int mode = atoi(getenv("FARSPLIT"));
   static bool moved = false;
   if (!std::exchange(moved, true))  // LAYOUT=seed: layouts differ by luck, so look at several
@@ -1203,7 +1207,8 @@ static void InitSystem()
   sigaction(SIGSEGV, &sa, nullptr);
 
   // In .bss, like on the 3DS: close enough to the C++ functions for BL.
-  alignas(4096) static u8 region[4 * 1024 * 1024];
+  // REGION takes up to as much as there. Most tests use less, so that blocks have to make room.
+  alignas(4096) static u8 region[12 * 1024 * 1024];
   g_region = region;
   g_sim.on_fail = SimFail;
   g_sim.Init(g_region, g_region_size);

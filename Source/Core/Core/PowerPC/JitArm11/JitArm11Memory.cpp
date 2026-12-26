@@ -21,9 +21,12 @@ namespace JitArm11Memory
 {
 // The code region lives in .bss, like the dynarecs of other 3DS homebrew: the kernel then maps
 // it with the app, and Luma3DS lets the app make those pages executable.
-// 8 MiB hold roughly half a million compiled PowerPC instructions. Once they are full, the oldest
-// blocks make room for new ones, and those that still run have to be compiled again.
-constexpr size_t CODE_REGION_SIZE = 8 * 1024 * 1024;
+// 12 MiB hold roughly 750,000 compiled PowerPC instructions. Once they are full, the oldest blocks
+// make room for new ones, and those that still run have to be compiled again. (With 8 MiB, Wii
+// Sports' baseball spent about a seventh of its time on that.) This memory is gone for everything
+// else: Wii games leave about 12 MiB of the rest, and the limits for blocks that aren't in use and
+// for the file with the code (JitArm11_KeptBlocks.cpp, JitArm11_CodeFile.cpp) go with it.
+constexpr size_t CODE_REGION_SIZE = 12 * 1024 * 1024;
 alignas(4096) static u8 s_code_region[CODE_REGION_SIZE];
 
 static bool s_initialized = false;

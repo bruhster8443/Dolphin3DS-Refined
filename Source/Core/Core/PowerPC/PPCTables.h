@@ -122,4 +122,6 @@ void CountInstructionCompile(const GekkoOPInfo* info, u32 pc);
 void PrintInstructionRunCounts();
 void LogCompiledInstructions();
 const char* GetInstructionName(UGeckoInstruction inst, u32 pc);
+// Also takes numbers that aren't instructions, without an error message.
+const char* GetNameOfAnything(u32 value);
 }  // namespace PPCTables

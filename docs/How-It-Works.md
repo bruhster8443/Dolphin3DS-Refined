@@ -131,7 +131,7 @@ emulated memory blocks come straight from the kernel. All free memory is shared.
 | What | GameCube | Wii |
 | --- | --- | --- |
 | Dolphin3DS code + data + static buffers | 12 MB | 12 MB |
-| JIT code cache | 8 MB | 8 MB |
+| JIT code cache | 12 MB | 12 MB |
 | Linear heap (GPU vertices, textures and commands, framebuffers, audio) | 15.75 MB | 15.75 MB |
 | Emulated MEM1 (24 MB) + L1 cache | 24.25 MB | 24.25 MB |
 | Fake VMEM (GameCube TLB hack) / MEM2 | 32 MB | 64 MB |
@@ -196,7 +196,7 @@ holding the memory, with the ELF of the same build.
 These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
 
 * **ARM11 JIT** (`CPUCore = 6`, `Source/Core/Core/PowerPC/JitArm11/`): compiles each block of
-  PowerPC code into ARM11 code in an 8 MB code cache (made executable with Luma's
+  PowerPC code into ARM11 code in a 12 MB code cache (made executable with Luma's
   `svcControlProcessMemory`).
   * **Registers:** the game registers a block uses most stay in ARM and VFP registers (six to eight
     integer and up to twelve floating-point ones), also across the rounds of a loop. Before compiling
@@ -293,7 +293,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
     wait, it takes one of the next few that needn't. In the busy blocks, it also works out how much
     depends on each instruction, and moves them across the short exits and the game's memory accesses.
     To have more freedom for that, it takes the ARM CPU's registers in turn there.
-  * **Code cache:** when its 8 MB are full (6 MB for normal blocks and 2 MB for busy ones), the oldest
+  * **Code cache:** when its 12 MB are full (9.6 MB for normal blocks and 2.4 MB for busy ones), the oldest
     blocks make room for new ones, a little at a time. The rest stays compiled. If the game gets to a
     block again that was dropped, the interpreter runs it 8 more times before it's compiled again:
     otherwise, code that hardly runs would keep dropping code that the game needs all the time. After
@@ -326,7 +326,7 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
     Dolphin3DS falls back to the cached interpreter, and says so in `dolphin.log`.
 * **Cached interpreter** (`CPUCore = 5`): decodes each block of PowerPC code once and replays it,
   about twice as fast as the plain interpreter, and it skips the game's idle loops (waiting for the
-  next frame costs nothing). Its code cache is 8 MB on the 3DS, and its block map was cut from
+  next frame costs nothing). Its code cache is 12 MB on the 3DS, and its block map was cut from
   16 MB to 0.5 MB. If memory runs short it falls back to the plain interpreter.
 * **Fast disc speed** (`FastDiscSpeed = True`): disc reads finish at once.
 * **Game ahead of video** (`GameAheadOfVideo = True` under `[Core]`): most games wait at the end of

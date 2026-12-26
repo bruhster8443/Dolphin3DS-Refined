@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdlib>
 
 namespace Common::CTR
 {
@@ -17,6 +18,15 @@ bool FreeLargeBlock(void* ptr);
 
 // Bytes of application memory the kernel can still hand out.
 std::size_t GetFreeAppMemory();
+// Whether the heap has a free piece of this size, or can still grow for it.
+inline bool HasHeapSpace(std::size_t size)
+{
+  // (volatile: the compiler may leave out memory that nobody uses, and take it for granted.)
+  void* volatile piece = std::malloc(size);
+  const bool has_space = piece != nullptr;
+  std::free(piece);
+  return has_space;
+}
 
 // Total size of the blocks AllocateLargeBlock handed out that are still allocated.
 std::size_t GetLargeBlockTotal();

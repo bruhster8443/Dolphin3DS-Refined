@@ -18,6 +18,7 @@
 
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -168,6 +169,8 @@ public:
 #ifdef __3DS__
   // How often each event has happened since the last call of this, the most frequent ones first.
   std::string DescribeEventCounts();
+  // What the event type at this address is called, or "?" if there's none.
+  std::string_view GetEventName(uintptr_t type) const;
 #endif
 
   void AdjustEventQueueTimes(u32 new_ppc_clock, u32 old_ppc_clock);

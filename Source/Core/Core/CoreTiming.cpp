@@ -731,6 +731,14 @@ void CoreTimingManager::TraceIdle()
 }
 
 #ifdef __3DS__
+std::string_view CoreTimingManager::GetEventName(uintptr_t type) const
+{
+  const auto it = std::ranges::find_if(m_event_types, [type](const auto& entry) {
+    return reinterpret_cast<uintptr_t>(&entry.second) == type;
+  });
+  return it != m_event_types.end() ? std::string_view(it->first) : "?";
+}
+
 std::string CoreTimingManager::DescribeEventCounts()
 {
   std::vector<std::pair<u32, std::string_view>> counts;

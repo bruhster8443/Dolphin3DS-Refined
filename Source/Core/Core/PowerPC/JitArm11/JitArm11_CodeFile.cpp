@@ -43,7 +43,7 @@ namespace
 constexpr u32 MIN_NEW_BLOCKS = 200;
 constexpr u32 MIN_NEW_PERCENT = 5;
 // Has to be free after the blocks are loaded. Each of them takes about this much, besides its code.
-constexpr size_t MIN_FREE_MEMORY = 12 * 1024 * 1024;
+constexpr size_t MIN_FREE_MEMORY = 8 * 1024 * 1024;
 constexpr size_t MEMORY_PER_BLOCK = 350;
 // The 3DS's file system gets other memory for reading and writing code, as nobody says that it
 // takes executable memory.
@@ -382,8 +382,13 @@ bool JitArm11::WriteCode(const std::string& path)
     records_size += sizeof(SavedBlock) + block->linkData.size() * sizeof(JitBlock::LinkData) +
                     (block->calls.size() + 2 * GetNumRanges(*block)) * sizeof(u32);
   }
-  if (Common::CTR::GetFreeAppMemory() < records_size + MIN_FREE_MEMORY / 4)
+  // The heap may have enough free space already, and otherwise it has to grow for this.
+  if (Common::CTR::GetFreeAppMemory() < records_size + MIN_FREE_MEMORY / 4 &&
+      !Common::CTR::HasHeapSpace(records_size + MIN_FREE_MEMORY / 8))
+  {
+    NOTICE_LOG_FMT(DYNA_REC, "JitArm11: no memory to save {} blocks", blocks.size());
     return false;
+  }
 
   std::vector<u8> records;
   records.reserve(records_size);

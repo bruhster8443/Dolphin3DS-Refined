@@ -655,6 +655,13 @@ const char* GetInstructionName(UGeckoInstruction inst, u32 pc)
   return info->opname;
 }
 
+const char* GetNameOfAnything(u32 value)
+{
+  const UGeckoInstruction inst(value);
+  const GekkoOPInfo& info = s_tables.all_instructions[s_tables.primary_table[inst.OPCD]];
+  return info.type == OpType::Invalid ? "?" : GetInstructionName(inst, 0);
+}
+
 bool IsValidInstruction(UGeckoInstruction inst, u32 pc)
 {
   const GekkoOPInfo* info = GetOpInfo(inst, pc);

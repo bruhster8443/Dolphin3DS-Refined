@@ -7,7 +7,6 @@
 #include <iterator>
 #include <limits>
 #include <memory>
-#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +16,7 @@
 #include <fmt/format.h>
 
 #include "Common/CTR/BackgroundLog.h"
+#include "Common/CTR/CTRMemory.h"
 #include "Common/CommonTypes.h"
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
@@ -347,9 +347,12 @@ std::string Skipper::FindReasonToLearn() const
   constexpr float NEW_PART = 0.25f;
   constexpr float WORSE = 0.1f;
   constexpr u32 NEW_BLOCKS = 500;
+  // As long as Boost helps as much as before, it knows enough of the new code. Learning would only
+  // stop the game for some seconds.
+  constexpr float SAME = 0.03f;
   if (m_ratio > m_ratio_after + NEW_PART ||
       (time_ms >= m_distance_ms && m_ratio > m_ratio_after + WORSE) ||
-      (time_ms >= 4 * m_distance_ms && m_new_blocks >= NEW_BLOCKS))
+      (time_ms >= 4 * m_distance_ms && m_new_blocks >= NEW_BLOCKS && m_ratio > m_ratio_after + SAME))
   {
     return fmt::format("frames with less to do take {:.0f}% of the time of others, and there are "
                        "{} new blocks",
@@ -370,7 +373,7 @@ void Skipper::Learn(const std::string& reason)
   // There may be too little memory for this, which is no problem as long as it's known in advance.
   const char* error = "there isn't enough memory";
   std::unique_ptr<FrameRecorder> recorder;
-  if (std::unique_ptr<u8[]>(new (std::nothrow) u8[CallRecord::MAX_MEMORY]))
+  if (Common::CTR::HasHeapSpace(CallRecord::MAX_MEMORY))
   {
     recorder = std::make_unique<FrameRecorder>(m_system);
     error = recorder->Run();

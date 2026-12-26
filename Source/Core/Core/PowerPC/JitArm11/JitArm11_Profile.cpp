@@ -91,14 +91,17 @@ void AppendWord(std::string* text, u32 word)
     *text += "0123456789abcdef"[(word >> shift) & 0xF];
 }
 
-std::string GetDetailName(CpuProfile::Activity activity, u32 detail)
+// The profiler looks at the activity and its detail from another core, while they change. So every now
+// and then, a detail belongs to another activity: it mustn't be taken for a pointer, for example.
+std::string GetDetailName(const CoreTiming::CoreTimingManager& core_timing,
+                          CpuProfile::Activity activity, u32 detail)
 {
   switch (activity)
   {
   case CpuProfile::Activity::Interpreter:
-    return PPCTables::GetInstructionName(UGeckoInstruction(detail), 0);
+    return PPCTables::GetNameOfAnything(detail);
   case CpuProfile::Activity::Events:
-    return detail != 0 ? *reinterpret_cast<const CoreTiming::EventType*>(detail)->name : "timing";
+    return detail != 0 ? std::string(core_timing.GetEventName(detail)) : "timing";
   case CpuProfile::Activity::Fifo:
     return detail == CpuProfile::COPYING ? "copying" : "the rest";
   case CpuProfile::Activity::Audio:
@@ -152,7 +155,7 @@ std::string JitArm11::DescribeActivities()
     u32& reported = m_reported_details[{static_cast<u32>(detail.activity), detail.detail}];
     const u32 count = detail.samples - std::exchange(reported, detail.samples);
     if (count != 0)
-      named[{detail.activity, GetDetailName(detail.activity, detail.detail)}] += count;
+      named[{detail.activity, GetDetailName(m_system.GetCoreTiming(), detail.activity, detail.detail)}] += count;
   }
   for (const auto activity :
        {CpuProfile::Activity::Interpreter, CpuProfile::Activity::Memory, CpuProfile::Activity::Fifo,
