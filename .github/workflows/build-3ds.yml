@@ -18,8 +18,14 @@ jobs:
         run: |
           apt-get update
           apt-get install -y build-essential cmake git
-          dkp-pacman -Sy --noconfirm --needed 3ds-dev 3ds-cmake 3ds-pkg-config 3ds-curl \
-            3ds-mbedtls 3ds-zlib 3ds-libzstd 3ds-liblzma 3ds-bzip2 3ds-lz4 3ds-libiconv
+          packages="3ds-cmake 3ds-pkg-config 3ds-curl 3ds-mbedtls 3ds-zlib 3ds-libzstd 3ds-liblzma \
+            3ds-bzip2 3ds-lz4 3ds-libiconv"
+          # The container comes with all of these. devkitPro's server, which has newer ones, turns
+          # GitHub away at times: then the container's have to do.
+          if ! dkp-pacman -Sy --noconfirm --needed 3ds-dev $packages; then
+            echo "::warning::devkitPro's server gave no updates. Building with the container's tools."
+            dkp-pacman -Q devkitARM libctru citro3d 3dstools $packages
+          fi
 
       # The released binary needs a newer glibc than the container has, so build it here.
       - name: Build makerom
