@@ -19,6 +19,7 @@
 #include "Common/CommonTypes.h"
 #include "Common/Swap.h"
 #include "Core/HW/GPFifo.h"
+#include "Core/HW/MemoryChanges.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/JitArm11/JitArm11.h"
 #include "Core/PowerPC/JitArm11/JitArm11Offsets.h"
@@ -115,6 +116,23 @@ bool JitArm11::CanUseFastMemory() const
 {
   // The host page table follows the data BATs, which only apply with data translation on.
   return m_ppc_state.msr.DR && !m_ppc_state.m_enable_dcache && !jo.memcheck;
+}
+
+// With data translation off, as at the start of interrupt handlers, MEM1 is at 0. Integer loads and
+// stores go there without the MMU, too.
+bool JitArm11::CanUseRealAddresses() const
+{
+  return !m_ppc_state.msr.DR && !m_ppc_state.m_enable_dcache && !jo.memcheck &&
+         GetRamArea(Target::MEM1).usable;
+}
+
+u32 JitArm11::GetKnownHostAddress(u32 address) const
+{
+  if (CanUseFastMemory())
+    return HostAddress(address);
+  if (CanUseRealAddresses() && address < m_system.GetMemory().GetRamSizeReal())
+    return HostAddress(MEM1_ADDRESS + address);
+  return 0;
 }
 
 JitArm11::Target JitArm11::GetAccessArea(u32 guest)
@@ -397,16 +415,35 @@ Indexing JitArm11::PrepareBaseAccess(const Address& address, u32 size, Reg* base
 }
 
 // First part of an access to an address that isn't known to be in RAM: R1 = (host address) - (guest
-// address), or 0. Returns the register with the guest address: reg, or R0. Uses R3.
+// address). Returns the register with the guest address: reg, or R0. Uses R3.
 Reg JitArm11::EmitPageLookup(Reg reg, s32 offset)
 {
-  LDR(R3, PPC_REG, CTX_OFF(host_page_table));
-  LSR(R1, reg, PowerPC::BAT_INDEX_SHIFT);
-  LDR(R1, R3, R1, 2);
+  if (CanUseRealAddresses())
+  {
+    MOVI2R(R1, HostAddress(MEM1_ADDRESS));
+  }
+  else
+  {
+    LDR(R3, PPC_REG, CTX_OFF(host_page_table));
+    LSR(R1, reg, PowerPC::BAT_INDEX_SHIFT);
+    LDR(R1, R3, R1, 2);
+  }
   if (offset == 0)
     return reg;
   ADDI2R(R0, reg, static_cast<u32>(offset), R3);
   return R0;
+}
+
+// Second part: the access itself may follow. The branch is for everything that isn't RAM.
+FixupBranch JitArm11::EmitBranchIfNotRam(Reg guest_address)
+{
+  if (CanUseRealAddresses())
+  {
+    CMP(guest_address, Operand2::Imm(m_system.GetMemory().GetRamSizeReal()));
+    return B(CC_HS);
+  }
+  CMP(R1, Operand2::Imm(0));
+  return B(CC_EQ);
 }
 
 // --- Loads ---
@@ -486,7 +523,7 @@ void JitArm11::EmitLoad(const Address& address, u32 size, bool sign_extend, bool
 
   if (address.kind == Address::Kind::Constant)
   {
-    if (const u32 host = CanUseFastMemory() ? HostAddress(address.value) : 0; host != 0)
+    if (const u32 host = GetKnownHostAddress(address.value); host != 0)
     {
       const u32 low = host & static_cast<u32>(OffsetLimit(size));
       MOVI2R(R1, host - low);
@@ -502,7 +539,7 @@ void JitArm11::EmitLoad(const Address& address, u32 size, bool sign_extend, bool
     return;
   }
 
-  if (!CanUseFastMemory())
+  if (!CanUseFastMemory() && !CanUseRealAddresses())
   {
     ADDI2R(R1, address.reg, static_cast<u32>(address.offset), R1);
     ForgetUnusedBases();
@@ -512,8 +549,7 @@ void JitArm11::EmitLoad(const Address& address, u32 size, bool sign_extend, bool
   }
 
   const Reg guest_address = EmitPageLookup(address.reg, address.offset);
-  CMP(R1, Operand2::Imm(0));
-  const FixupBranch not_ram = B(CC_EQ);
+  const FixupBranch not_ram = EmitBranchIfNotRam(guest_address);
   load(R1, guest_address);
   finish();
   AddFarCode(not_ram, [this, guest_address, size, sign_extend, byte_reverse, dest,
@@ -645,7 +681,7 @@ void JitArm11::EmitStore(const Address& address, u32 size, const StoreValue& val
 
   if (address.kind == Address::Kind::Constant)
   {
-    if (const u32 host = CanUseFastMemory() ? HostAddress(address.value) : 0; host != 0)
+    if (const u32 host = GetKnownHostAddress(address.value); host != 0)
     {
       const Reg reg = EmitStoreOperand(value, size);
       const u32 low = host & static_cast<u32>(OffsetLimit(size));
@@ -669,7 +705,7 @@ void JitArm11::EmitStore(const Address& address, u32 size, const StoreValue& val
     return;
   }
 
-  if (!CanUseFastMemory())
+  if (!CanUseFastMemory() && !CanUseRealAddresses())
   {
     ForgetUnusedBases();
     ForgetUnusedFPRs();
@@ -680,8 +716,7 @@ void JitArm11::EmitStore(const Address& address, u32 size, const StoreValue& val
 
   const Reg guest_address = EmitPageLookup(address.reg, address.offset);
   const Reg reg = EmitStoreOperand(value, size);
-  CMP(R1, Operand2::Imm(0));
-  const FixupBranch not_ram = B(CC_EQ);
+  const FixupBranch not_ram = EmitBranchIfNotRam(guest_address);
   store(reg, R1, guest_address);
   AddFarCode(not_ram, [this, guest_address, size, value, kept = GetKeptRegs(), pc = js.compilerPC,
                        done = MarkReturnPoint()] {
@@ -1204,29 +1239,58 @@ bool JitArm11::CompileDcbz(UGeckoInstruction inst)
   }
 }
 
-// Without an emulated data cache, there is one thing left to do: the interpreter takes dcbf as a
-// hint that the game has written new code. Nearly always it's data, though, and then the cache line
-// has no blocks.
-bool JitArm11::CompileDcbf(UGeckoInstruction inst)
+// R0 = where the line of a cache instruction is, counted from the start of MEM1. MEM2 comes right
+// after that. The condition is LO if it's in one of them. Uncached addresses are as good as others.
+void JitArm11::EmitFindLine(UGeckoInstruction inst)
 {
   constexpr u32 MEM1_SIZE = JitArm11BlockCache::VALID_BLOCK_MEM1_SIZE;
   constexpr u32 MEM2_SIZE = JitArm11BlockCache::VALID_BLOCK_MEM2_SIZE;
+  // What's left without them is the physical address.
+  constexpr u32 MAPPING_BITS = 0xC0000000;
+
+  const Address address = GetGuestAddress(inst.RA, inst.RB);
+  if (address.kind == Address::Kind::Constant)
+    MOVI2R(R0, address.value & ~MAPPING_BITS);
+  else
+    BIC(R0, address.reg, Operand2::Imm(MAPPING_BITS));
+  CMP(R0, Operand2::Imm(MEM2_ADDRESS - MEM1_ADDRESS));
+  SUB(R0, R0, Operand2::Imm(MEM2_ADDRESS - MEM1_ADDRESS - MEM1_SIZE), CC_HS);
+  CMP(R0, Operand2::Imm(MEM1_SIZE + MEM2_SIZE));
+}
+
+// MemoryChanges::OnWritten() for that line. Only changes R1 and R2.
+void JitArm11::EmitMemoryChange()
+{
+  static_assert(MemoryChanges::MEM1_SIZE == JitArm11BlockCache::VALID_BLOCK_MEM1_SIZE &&
+                MemoryChanges::MEM2_SIZE == JitArm11BlockCache::VALID_BLOCK_MEM2_SIZE);
+  LDR(R1, PPC_REG, CTX_OFF(memory_changes));
+  LDRB(R2, R1, offsetof(MemoryChanges::State, time), CC_LO);
+  ADD(R1, R1, Operand2::Reg(R0, ST_LSR, MemoryChanges::PAGE_SHIFT), CC_LO);
+  STRB(R2, R1, offsetof(MemoryChanges::State, pages), CC_LO);
+}
+
+// Without an emulated data cache, all that's left to do is to note what the GPU may get to see now.
+bool JitArm11::CompileDcbst(UGeckoInstruction inst)
+{
+  if (!CanUseFastMemory())
+    return false;
+  EmitFindLine(inst);
+  EmitMemoryChange();
+  return true;
+}
+
+// The same, but the interpreter also takes dcbf as a hint that the game has written new code.
+// Nearly always it's data, though, and then the cache line has no blocks.
+bool JitArm11::CompileDcbf(UGeckoInstruction inst)
+{
   constexpr u32 LINE_SHIFT = 5;
 
   if (!CanUseFastMemory() || !CanCheckForBlocks())
     return false;
 
-  // R0 = where the line is in the bit set, times 32.
-  const Address address = GetGuestAddress(inst.RA, inst.RB);
-  if (address.kind == Address::Kind::Constant)
-    MOVI2R(R0, address.value - MEM1_ADDRESS);
-  else
-    SUB(R0, address.reg, Operand2::Imm(MEM1_ADDRESS));
-  CMP(R0, Operand2::Imm(MEM2_ADDRESS - MEM1_ADDRESS));
-  SUB(R0, R0, Operand2::Imm(MEM2_ADDRESS - MEM1_ADDRESS - MEM1_SIZE), CC_HS);
-
+  EmitFindLine(inst);
+  EmitMemoryChange();
   // Whatever isn't in MEM1 or MEM2 is left to the interpreter, too.
-  CMP(R0, Operand2::Imm(MEM1_SIZE + MEM2_SIZE));
   LDR(R1, PPC_REG, CTX_OFF(lines_with_blocks));
   ADD(R1, R1, Operand2::Reg(R0, ST_LSR, LINE_SHIFT + 3), CC_LO);
   LDRB(R1, R1, 0, CC_LO);

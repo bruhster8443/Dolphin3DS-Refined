@@ -10,9 +10,8 @@ emulator, the emulated RAM and everything else. Most of what's described here is
 
 **Contents:** [The bottom screen](#the-bottom-screen) • [The log](#the-log) • [What the port
 changes](#what-the-port-changes) • [Memory](#memory) • [The JIT and other speed
-settings](#the-jit-and-other-speed-settings) • [Boost](#boost) • [The 3DS GPU
-renderer](#the-3ds-gpu-renderer) •
-[Ideas for making it faster](#ideas-for-making-it-faster)
+settings](#the-jit-and-other-speed-settings) • [Known loops](#known-loops) • [Boost](#boost) • [The 3DS
+GPU renderer](#the-3ds-gpu-renderer) • [Ideas for making it faster](#ideas-for-making-it-faster)
 
 ## The bottom screen
 
@@ -161,10 +160,6 @@ What the port does to save memory:
   every frame. Its 2 MB buffer is allocated at start-up, so showing a frame never needs a new
   allocation later. If a texture buffer still can't be allocated, that texture or frame is
   skipped instead of crashing.
-* **Big disc reads go straight to emulated RAM.** Dolphin reads a disc request into a host buffer
-  as big as the request, then copies it. Games read whole files at once (New Super Mario Bros. Wii
-  reads a 16 MB sound archive), so on the 3DS reads of 64 KB or more go straight into emulated
-  RAM instead.
 * **No second texture cache.** Dolphin's own texture cache decoded every texture a game used into
   its own memory, although both 3DS renderers read textures from emulated RAM themselves. On the 3DS
   it is left out of drawing, along with the shader work that goes with it.
@@ -259,20 +254,26 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
     predict where it goes.
   * **Code that hardly runs:** a game runs a lot of its code only a few times, while it loads something
     for example. Compiling a block costs about as much as running it 35 times in the interpreter
-    (counted on a PC), so that's where it runs the first 16 to 31 times.
+    (counted on a PC), so that's where it runs the first 16 to 31 times. Meanwhile, the JIT notes which
+    way each branch goes, and which functions get called from where.
   * **Busy code:** most of a game's time goes into very little of its code. The JIT finds out which by
     looking at where the game is each time a timing slice ends. It compiles those blocks once more with
     extra effort, and puts them next to each other in a part of the code cache of their own. Blocks
     start where a line of the ARM CPU's cache does, so that it has fewer lines to load. Every few
     seconds, all these counts are halved: code that only runs now and then doesn't take the room of
     code that's always busy.
-  * **The usual path:** before it compiles a busy block again, the JIT watches the game go through it
-    three times: which way each branch goes, and which functions get called from where. The new block
-    follows that path for up to 128 instructions, into the functions and back out of them, and leaves
-    the rest to short exits.
+  * **The usual path:** a block follows the path that the game took in these first runs for up to 128
+    instructions, into the functions and back out of them, and leaves the rest to short exits. Before
+    it compiles a busy block again, the JIT watches the game go through it three more times. When the
+    game loads other code to the same place, all this is forgotten.
   * **Interrupts:** games switch interrupts off and back on thousands of times a second, around
     whatever an interrupt must not see half done. The block of a busy function goes on after that. It
     only leaves for an interrupt that has been waiting when they come back on.
+  * **Instructions of an operating system:** with each interrupt, and with each change to another thread,
+    a game saves and loads the CPU's special registers, reads the clock, makes a system call or
+    returns from an interrupt (`JitArm11_System.cpp`). The JIT has its own code for nearly all of that,
+    so the game's code hardly ever leaves for the interpreter. An interrupt begins with the CPU's address
+    translation turned off, so its first instructions are compiled for the RAM's real addresses.
   * **Short loops:** a busy loop of up to 16 instructions that usually goes around many times gets up
     to four rounds in one block, one behind the other. That saves most of the jumps, and the JIT can
     reorder the instructions of different rounds (see below).
@@ -287,9 +288,11 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
   * **Tables:** a loop that goes through a table or an array asks the CPU's cache for the data of a later
     round, about 48 of the game's instructions ahead. The memory can fetch it while the loop goes on.
   * **Order of the instructions:** the ARM11 runs one instruction after the other, and waits up to eight
-    cycles if one needs the result of the last. So in the busy blocks, the JIT reorders the instructions
-    in such a way that others fill these gaps, also across the short exits and the game's memory
-    accesses. To have more freedom for that, it takes the ARM CPU's registers in turn.
+    cycles if one needs the result of the last. So the JIT reorders the instructions in such a way that
+    others fill these gaps. For most code, it does that in one go: when an instruction would have to
+    wait, it takes one of the next few that needn't. In the busy blocks, it also works out how much
+    depends on each instruction, and moves them across the short exits and the game's memory accesses.
+    To have more freedom for that, it takes the ARM CPU's registers in turn there.
   * **Code cache:** when its 8 MB are full (6 MB for normal blocks and 2 MB for busy ones), the oldest
     blocks make room for new ones, a little at a time. The rest stays compiled. If the game gets to a
     block again that was dropped, the interpreter runs it 8 more times before it's compiled again:
@@ -315,10 +318,10 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
   * **Cache instructions:** `dcbst` and `dcbi` cost nothing, and `dcbf` only looks up whether there
     is compiled code at that address. Games flush all data that they give to the graphics chip, with
     a short loop over its lines. The JIT knows this loop, and does it in one go.
-  * **`JIT, compatible`** (`JITCompatible = True` under `[Core]`): busy code isn't compiled again along
-    its usual path, loops and short skips aren't treated in a special way, sums aren't put off, each
-    block checks its pointers before it uses them, all registers are stored at calls and returns, and
-    nothing runs in the interpreter first.
+  * **`JIT, compatible`** (`JITCompatible = True` under `[Core]`): blocks don't follow the usual path,
+    busy code isn't compiled again, instructions stay in the game's order, loops and short skips aren't
+    treated in a special way, sums aren't put off, each block checks its pointers before it uses them,
+    all registers are stored at calls and returns, and nothing runs in the interpreter first.
   * If the JIT can't start, for example because the code memory can't be made executable,
     Dolphin3DS falls back to the cached interpreter, and says so in `dolphin.log`.
 * **Cached interpreter** (`CPUCore = 5`): decodes each block of PowerPC code once and replays it,
@@ -362,7 +365,10 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
 * **Timed events:** Dolphin's emulated TV output and sound transfer wake up about 36,000 times a
   second, mostly to count. Here they wake up when something happens that the game can see, and
   catch up on the counting when it looks. The sound chip's program would be asked a thousand times a
-  second whether it has something to say. Now that's only done while it may have. Dolphin also stops
+  second whether it has something to say. Now that's only done while it may have. The Wii's second
+  processor (IOS) looked 1,500 times a second whether one of its devices has something to do. Now each
+  device says when that's the case the next time, which is about 190 times a second while a Wii Remote
+  is on. And a disc drive that plays no music sends no silence to the mixer any more. Dolphin also stops
   the game's code after 50,000 cycles at the latest, and the JIT needs a few more stops to find busy
   code. The game's code doesn't leave for Dolphin's main loop then: it calls what there is to do like
   a function, and goes on right behind that. After 16 stops, it's the main loop's turn once.
@@ -376,13 +382,21 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
   four Wii Remotes, GBAs and so on. It resamples and mixes all of them all the time, which took an
   estimated third of core 3, and made the game's own sound start late. Now sources that have been
   silent for a second only keep their place, and the game's sound goes first.
-* **Wii Remote at rest:** the emulated Wii Remote sends its movements to the game 200 times a second.
+* **Controllers at rest:** the emulated Wii Remote tells the game 200 times a second what it's doing.
   In Mario Galaxy 2, working out how it moves, tilts and points took half of all the time that the
-  console's timed events need. Now that's only done again when the Circle Pad, the C-Stick or the
-  touch screen has changed something, or while a movement goes on.
+  console's timed events need. Now that's only done while something moves it: the C-Stick, the touch
+  screen, or a movement that goes on. And as long as nothing at all has changed on the 3DS since the
+  last time, the game gets the same state again. GameCube controllers do that, too.
 * **Disc reads:** Wii discs (.iso, .wbfs) are read up to eight 32 KB blocks per SD card request,
   and read-only files skip newlib's 1 KB stdio buffer. RVZ Wii images skip decryption entirely,
   so a zstd RVZ (`dolphin-tool convert -f rvz -c zstd -l 5`) is a good choice for Wii games.
+* **Reading ahead:** an SD card needs several milliseconds for each read, however small it is, and games
+  load hundreds of small files. Mario Galaxy 2 reads 443 of them in its first 42 seconds. So while the
+  disc thread on core 3 has nothing else to do, it goes on with the file that the game is reading, and
+  then with whatever came next the last time (`Core/HW/DVD/ReadAhead.cpp`). That order is kept in
+  `Cache/Disc/`. Up to 1 MB of data waits in memory until the game asks for it, and then it doesn't have
+  to wait for the disc thread at all. If Dolphin runs out of memory, it gets that part back first. The game
+  still gets its data after the time that its disc drive would take, so only the waiting gets shorter.
 * **Late disc reads:** when the SD card takes longer than the game expects its disc drive to, the game
   goes on with whatever else it has to do, and gets its data as soon as it's there.
 * **Dual core for every game** (`AlwaysDualCore = True` under `[Core]`): Dolphin turns dual core off
@@ -406,6 +420,37 @@ These are on by default (`Config/Dolphin.ini` and `Config/GFX.ini`):
   and runs the TEV once per 2×2 pixel block, not once per pixel. Edges and depth stay exact;
   surfaces get the detail of a 320×240 picture, which is about what the 400×240 screen shows.
   About three to four times less work per pixel.
+
+## Known loops
+
+Some loops take long on the ARM11 however well the JIT compiles them. The reverb in games' sound libraries
+is one of them: each sample goes through a long chain of filters and delay lines, where each computation
+needs the result of the last one. The console's CPU has that after three or four cycles, but the ARM11
+only after eight. So it does hardly anything but wait, and a reverb can take a fifth of a game's time.
+
+The JIT has code of its own for such loops (`Source/Core/Core/PowerPC/JitArm11/`):
+
+| Loop | Seen in | What's different |
+| --- | --- | --- |
+| The best reverb of the Wii's sound library (`WiiReverb.cpp`) | New Super Mario Bros. Wii | All samples go through one filter before the next filter begins. So there are always other samples to work on until a result is there |
+| The best reverb of the GameCube's sound library, and the loop behind it that mixes left and right (`GameCubeReverb.cpp`) | Sonic Adventure 2 Battle | The same |
+| A search for a number in a long table (`TableSearch.cpp`) | Super Mario Galaxy 2 | It compares four entries at a time, and asks for the memory of the next ones early |
+
+* **Finding them:** when the JIT compiles a block that starts with the first instruction of one of these
+  loops, it looks at a checksum of the whole function, without the addresses in it that differ from game to
+  game, and at the numbers that the function loads. If anything else is different, it's not the loop.
+  Blocks that come from somewhere else end where such a loop begins.
+* **The same result:** the game must not notice anything, so its registers, its memory and its clock are
+  the same as after the original loop, to the last bit. If anything is unusual, for example if two delay
+  lines share memory, the usual code goes on. It also does the rest of a timing slice.
+* **How a reverb works:** when the game gets to the start of a round, C++ code works out how many samples
+  can be done now, and makes a list of jobs: which filter, from where to where, and with which numbers. It
+  splits a filter's work where a delay line ends. Then code that the JIT makes at its start
+  (`*Stages.cpp`) goes through the list.
+* **A new one** needs an entry in `KnownLoops.cpp`, a function that makes its list of jobs, and a test
+  program in `Tools/Dolphin3DS/jit/guest`. `JIT, compatible` does without all of them.
+* **In the log,** each report says how often the game came to such a loop, and how many of its rounds this
+  code did.
 
 ## Boost
 
@@ -485,6 +530,15 @@ How it draws:
   of ARM code that does just that and nothing else, and hands it all draws that follow each other at
   once. In Super Mario Galaxy 2, that takes a bit more than a quarter of the instructions per draw.
   On a PC, 56,000 random sets of draws came out exactly as without that code.
+* **Keeping them:** levels and models are the same in each picture, only seen from another place. When a
+  display list comes up a second time with the same arrays, its vertices go into memory of their own,
+  each of them only once, and from then on the GPU takes them from there. One of 64 is copied again
+  anyway and compared, in case Dolphin has missed that the game changed something. After the third such
+  case, nothing is kept any more in that game.
+* **Noticing changes:** Dolphin takes a note for each kilobyte of the emulated RAM when something new gets
+  there that the GPU could see. A game that changes a model has to write it back from the CPU's cache
+  before the GPU draws it, and the JIT takes the note at the instruction for that. So the usual stores
+  don't get any slower. Reads from the disc and copies by the hardware take notes as well.
 * **Lighting:** the vertex shader also lights the vertices: up to eight lights with the GameCube's
   spot, distance and highlight attenuation, ambient and material colours, and texture coordinates
   made from positions or normals. The CPU only does that for what's left: draws that need both of
@@ -492,6 +546,14 @@ How it draws:
 * **Merged draws:** draws that follow each other with the same state go to the GPU as one. Matrices,
   colours and textures are only worked out again when the game has really changed them, and only what
   differs is sent to the GPU.
+* **Only what's new:** from one model to the next, a game often only loads another matrix. Dolphin notes
+  which rows of the matrices and which registers get other values, works out again only what depends on
+  these, and compares only that with what the GPU already has.
+* **Pictures in parts:** the 3DS GPU could wait until a whole picture is prepared, but then the video core
+  would have to wait for the GPU before it can prepare the next one. So as soon as the GPU has nothing to do
+  and there's enough for it, it gets what has been prepared so far. When the last draw of a picture is ready,
+  most of the picture has already been drawn. A part is a sixteenth of the last picture or more, because
+  each one costs a little time.
 * **Self test:** before the first game, the GPU draws a few test shapes and the result is read back.
   There are three tests, one for each vertex shader. The first is for positions, colours and textures: if
   those come out wrong, `3DS GPU, compatible` is used instead. The second is for lights, the third for models
@@ -502,8 +564,11 @@ How it draws:
   them that isn't a number. The GameCube doesn't mind, but the 3DS GPU can hang. So they are left out,
   as well as numbers that are so large that a calculation in the vertex shader could overflow.
 * **If the GPU gets stuck anyway**, Dolphin3DS notices after a second. It writes to `dolphin.log` what
-  the GPU was drawing, resets it (that takes Luma3DS) and goes on. If that happens three times within
-  15 seconds, the software renderer takes over.
+  the GPU was drawing, resets it (that takes Luma3DS) and goes on with the next picture. If that happens
+  three times within 15 seconds, the software renderer takes over.
+* **The HOME Menu** needs the GPU for itself, and can open at any time. It waits until the GPU has finished
+  what it was given. The rest of that picture is left out, and the next one sends the GPU everything again,
+  including the vertex shaders.
 * **Tests on a PC:** 2,200 random scenes give the same picture with and without merging, and 1,750
   random draws match Dolphin's software renderer, apart from single pixels at edges and five draws
   with textures that repeat very often across a triangle. This ran on a small model of the GPU, not
@@ -553,12 +618,11 @@ How it draws:
 * **Memory:** the linear heap (GPU-visible memory) is 15.75 MB: two command lists of 512 KB, 2 MB for
   vertices and indices, and the texture cache. If a picture has more vertices, the renderer waits for the
   GPU once and then makes more room for them. That size puts the emulated RAM at an address that the JIT can
-  work with best. Before the GPU starts, only the parts of it that are new are written from the CPU's
+  work with best. Before the GPU starts with a part of a picture, only what's new is written from the CPU's
   cache to the memory. (citro3d does that with the whole heap, which takes up to 9 ms.)
 
 ## Ideas for making it faster
 
 * Faster texture loading: convert each GameCube format straight to the closest 3DS one.
-* Preparing the next frame while the 3DS GPU still draws the last one.
 * More JIT: copies of short pieces of code where a game's paths join again, so that the busy blocks
   can go on past those, and native code for the remaining cache and system instructions.

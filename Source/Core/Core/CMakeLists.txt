@@ -263,6 +263,8 @@ add_library(core
   HW/MagCard/MagneticCardReader.h
   HW/Memmap.cpp
   HW/Memmap.h
+  HW/MemoryChanges.cpp
+  HW/MemoryChanges.h
   HW/MemoryInterface.cpp
   HW/MemoryInterface.h
   HW/MMIO.cpp
@@ -685,6 +687,8 @@ elseif(_M_ARM_64)
   )
 elseif(NINTENDO_3DS)
   target_sources(core PRIVATE
+    HW/DVD/ReadAhead.cpp
+    HW/DVD/ReadAhead.h
     PowerPC/DrawCode/CallRecord.cpp
     PowerPC/DrawCode/CallRecord.h
     PowerPC/DrawCode/CommandReader.cpp
@@ -705,6 +709,9 @@ elseif(NINTENDO_3DS)
     PowerPC/JitArm11/Arm11Scheduler.h
     PowerPC/JitArm11/CallTree.cpp
     PowerPC/JitArm11/CallTree.h
+    PowerPC/JitArm11/GameCubeReverb.cpp
+    PowerPC/JitArm11/GameCubeReverb.h
+    PowerPC/JitArm11/GameCubeReverbStages.cpp
     PowerPC/JitArm11/JitArm11.cpp
     PowerPC/JitArm11/JitArm11.h
     PowerPC/JitArm11/JitArm11_AccessExits.cpp
@@ -717,6 +724,7 @@ elseif(NINTENDO_3DS)
     PowerPC/JitArm11/JitArm11_GameState.cpp
     PowerPC/JitArm11/JitArm11_Integer.cpp
     PowerPC/JitArm11/JitArm11_KeptBlocks.cpp
+    PowerPC/JitArm11/JitArm11_KnownLoops.cpp
     PowerPC/JitArm11/JitArm11_LastSteps.cpp
     PowerPC/JitArm11/JitArm11_LoadStore.cpp
     PowerPC/JitArm11/JitArm11_LoadStoreFloating.cpp
@@ -725,11 +733,23 @@ elseif(NINTENDO_3DS)
     PowerPC/JitArm11/JitArm11_Profile.cpp
     PowerPC/JitArm11/JitArm11_RegCache.cpp
     PowerPC/JitArm11/JitArm11_Returns.cpp
+    PowerPC/JitArm11/JitArm11_System.cpp
     PowerPC/JitArm11/JitArm11Context.h
     PowerPC/JitArm11/JitArm11Memory.cpp
     PowerPC/JitArm11/JitArm11Memory.h
     PowerPC/JitArm11/JitArm11Offsets.h
+    PowerPC/JitArm11/KnownLoops.cpp
+    PowerPC/JitArm11/KnownLoops.h
+    PowerPC/JitArm11/LoopJobs.cpp
+    PowerPC/JitArm11/LoopJobs.h
+    PowerPC/JitArm11/LoopStages.cpp
+    PowerPC/JitArm11/LoopStages.h
+    PowerPC/JitArm11/TableSearch.cpp
+    PowerPC/JitArm11/TableSearch.h
     PowerPC/JitArm11/SampleClock.h
+    PowerPC/JitArm11/WiiReverb.cpp
+    PowerPC/JitArm11/WiiReverb.h
+    PowerPC/JitArm11/WiiReverbStages.cpp
   )
 endif()
 

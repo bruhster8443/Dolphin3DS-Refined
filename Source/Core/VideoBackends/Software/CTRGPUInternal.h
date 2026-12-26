@@ -6,10 +6,11 @@
 //                       Dolphin's software pipeline has already transformed
 //   CTRGPUCopies.cpp    EFB copies
 //   CTRGPUDraw.cpp      draws straight from the game's vertices
+//   CTRGPUKept.cpp      keeps vertices for as long as the game's stay the same
 //   CTRGPUReport.cpp    describes a picture in the log
 //   CTRGPUState.cpp     combiners, textures, depth, blending and scissor
 //   CTRGPUTextures.cpp  textures from emulated RAM
-//   CTRGPUWatchdog.cpp  gets the GPU going again when it's stuck
+//   CTRGPUWatchdog.cpp  gets the GPU going again when it's stuck, or the HOME Menu has had it
 // All of it runs on the video thread.
 
 #pragma once
@@ -28,6 +29,12 @@
 
 struct FramebufferCopyResolvedData;
 
+// The queue of what the GPU still has to do is the first thing in citro3d's context. citro3d has no
+// functions for it, because it only lets the GPU start at the end of a frame.
+extern "C" gxCmdQueue_s __C3D_Context;
+// Where linear memory starts. libctru's headers don't have it.
+extern "C" ctru_u32 __ctru_linear_heap;
+
 namespace SW::CTRGPU
 {
 // ---- Command lists and targets (CTRGPU.cpp) ----
@@ -45,7 +52,7 @@ enum class Target
   Copy,
 };
 
-// The memory for vertices and indices. Each command list fills it from the start.
+// The memory for vertices and indices. Each frame of citro3d's fills it from the start.
 struct DrawMemory
 {
   u8* vertices = nullptr;
@@ -54,15 +61,26 @@ struct DrawMemory
   u16* indices = nullptr;
   u32 index_size = 0;  // number of indices
   u32 index_pos = 0;
-  u32 base_paddr = 0;  // physical address of `vertices`; the indices come after them
 };
 inline DrawMemory g_draw_memory;
+// How many bytes the draws of this part of the frame take from elsewhere (CTRGPUKept.cpp).
+inline u32 g_kept_part_size = 0;
+
+// The GPU's vertex and index buffers are counted from the start of linear memory. An offset has 28
+// bits, and with citro3d's usual base that isn't enough for all of a New 3DS' memory.
+inline u32 GetBufferOffset(const void* data)
+{
+  return static_cast<u32>(reinterpret_cast<uintptr_t>(data) - __ctru_linear_heap);
+}
 
 // citro3d has been told something since its last draw.
 inline bool g_context_changed = true;
 
-// Starts a command list, or a new one when the current one is nearly full.
+// Starts a frame of citro3d's (the GPU is done with the last one then), or a new one when there's
+// hardly any room left for commands. Now and then, it lets the GPU have a part of the frame.
 void EnsureFrame();
+// In bytes of commands and vertices. A test has other ones.
+inline u32 g_min_part_size = 0x2000;
 // Runs everything queued so far and waits for it.
 void SyncGpu();
 // The same for when there's no room left in g_draw_memory. Makes more of it, if there's enough.
@@ -78,7 +96,7 @@ void SetCopyTarget(C3D_Tex* texture);
 void RetireTexture(const C3D_Tex& texture);
 // The GPU doesn't see what is only in the CPU's caches. This writes it to memory. To be called for
 // everything that the CPU writes for the GPU, except commands, vertices and indices: they are
-// written when their command list ends.
+// written when the GPU gets them.
 void FlushMemory(const void* data, u32 size);
 
 const C3D_Tex& GetWhiteTexture();
@@ -103,8 +121,8 @@ enum class DrawProgram
   Skin,   // the same, and CTRGPUSkin.v.pica for vertices that have matrices of their own
 };
 void SetDrawProgram(DrawProgram program);
-// Switches to the shader for this layout, with vertex 0 at `offset` in the vertex memory.
-void UseDrawPipeline(const VertexLayout& layout, u32 offset);
+// Switches to the shader for this layout. `vertices` is where vertex 0 is.
+void UseDrawPipeline(const VertexLayout& layout, const u8* vertices);
 // Where all of them have their uniforms, which are those of VertexUniforms (the first ones for
 // Plain).
 int GetUniformsRegister();
@@ -266,14 +284,85 @@ void ForgetDrawState();
 // The game ends.
 void ReleaseDraws();
 
+// ---- Vertices that stay (CTRGPUKept.cpp) ----
+
+// The memory for them. (The PC tests use less.)
+struct KeptLimits
+{
+  // The runs in a block follow each other, and only go away together.
+  u32 block_size = 0x40000;
+  u32 max_blocks = 14;
+  // How much there has to be left for textures and the other vertices.
+  u32 min_left = 0x180000;
+};
+inline KeptLimits g_kept_limits;
+
+// Those of a run of draws, for the GPU.
+struct KeptVertices
+{
+  const u8* vertices = nullptr;
+  const u16* indices = nullptr;
+  u32 num_indices = 0;
+  u32 size = 0;  // of all that, in bytes
+};
+
+// Those of a run that has just been converted in the usual way.
+struct ConvertedVertices
+{
+  const u8* vertices;
+  u32 num_vertices;
+  u32 stride;
+  const u16* indices;
+  u32 num_indices;
+  u32 first_number;  // what the indices have for the first vertex
+};
+
+enum class KeptState
+{
+  Unknown,
+  // Here are its vertices.
+  Kept,
+  // The same, but it should be converted nevertheless, for CompareKept().
+  ToCompare,
+  // It should be converted, for Keep().
+  ToKeep,
+};
+// Looks for a run of draws with this number (DirectDraw::Draws::id).
+KeptState FindKept(u32 id, const VertexConverter::CopySource& source, KeptVertices* vertices);
+// These are for the run that FindKept() was last asked about, and only after what it said.
+void Keep(const DirectDraw::Draws& draws, const VertexConverter& converter,
+          const ConvertedVertices& converted);
+void CompareKept(const DirectDraw::Draws& draws, const ConvertedVertices& converted);
+// To be called instead of Keep() if the converter can't do it, at least not all at once.
+void OnNotConverted();
+
+// To be called before the GPU gets a part of a frame.
+void FlushKept();
+void OnKeptPictureEnd();
+// Gives back some of the memory, when the GPU is done with everything: what hasn't been used for
+// some pictures, and otherwise also at least half of the rest.
+void FreeKeptMemory(bool only_unused);
+void ReleaseKept();
+
 // ---- Watchdog (CTRGPUWatchdog.cpp) ----
 
 // To be called after C3D_Init(), and before C3D_Fini().
 void StartWatchdog();
 void StopWatchdog();
 
-// To be called before each C3D_FrameEnd().
-void OnFrameEnd();
+// How many parts of a frame the GPU can get before C3D_FrameEnd().
+constexpr u32 MAX_PARTS = 24;
+// To be called before each C3D_FrameSplit() and C3D_FrameEnd(), and then one of the next two.
+void OnPartEnd(bool is_first);
+
+// The HOME Menu can't take the GPU away from the program between these and UnlockGpu(). It leaves
+// another state behind than the one that the rest of a frame was made for.
+// This returns false if it has the GPU, or has had it since the start of the frame.
+bool TryLockGpu();
+// This waits until the HOME Menu is closed. If it has had the GPU since the start of the frame, the
+// last part of the frame does nothing any more.
+void LockGpu();
+void UnlockGpu();
 
 enum class FrameStart
 {
@@ -286,6 +375,8 @@ enum class FrameStart
 };
 // Waits for the GPU and starts a frame, like C3D_FrameBegin(0).
 FrameStart BeginFrame();
+// Whether it's done with everything that it has got so far.
+bool IsGpuIdle();
 
 // ---- Report (CTRGPUReport.cpp) ----
 

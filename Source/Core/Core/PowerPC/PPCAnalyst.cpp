@@ -253,15 +253,10 @@ static u32 GetSPRIndex(UGeckoInstruction inst)
   return (inst.SPRU << 5) | (inst.SPRL & 0x1F);
 }
 
-static bool InstructionCanEndBlock(UGeckoInstruction inst, const GekkoOPInfo* opinfo)
+bool PPCAnalyzer::CanEndBlock(UGeckoInstruction inst, const GekkoOPInfo* opinfo) const
 {
-  return (opinfo->flags & FL_ENDBLOCK) &&
+  return (opinfo->flags & FL_ENDBLOCK) && !IsPassedSystemCall(inst) &&
          (!IsMtspr(inst) || GetSPRIndex(inst) == SPR_MMCR0 || GetSPRIndex(inst) == SPR_MMCR1);
-}
-
-static bool InstructionCanEndBlock(const CodeOp& op)
-{
-  return InstructionCanEndBlock(op.inst, op.opinfo);
 }
 
 bool PPCAnalyzer::CanSwapAdjacentOps(const CodeOp& a, const CodeOp& b) const
@@ -644,7 +639,7 @@ static void SetGPRUse(CodeOp* code)
 void PPCAnalyzer::SetInstructionStats(CodeBlock* block, CodeOp* code,
                                       const GekkoOPInfo* opinfo) const
 {
-  code->canEndBlock = InstructionCanEndBlock(*code);
+  code->canEndBlock = CanEndBlock(code->inst, opinfo);
   // For branches with immediate addresses, the destination.
   const bool is_direct_branch = code->inst.OPCD == 16 || code->inst.OPCD == 18;  // bcx, bx
   code->branchTo = is_direct_branch ? EvaluateBranchTarget(code->inst, code->address) : UINT32_MAX;
@@ -1033,7 +1028,7 @@ PPCAnalyzer::LoopPath PPCAnalyzer::FindLoopPath(u32 start) const
       if (!inst.LK)
         places[i].target = find(SignExt16(inst.BD << 2) + (inst.AA ? 0 : address));
     }
-    else if (!InstructionCanEndBlock(inst, PPCTables::GetOpInfo(inst, address)) ||
+    else if (!CanEndBlock(inst, PPCTables::GetOpInfo(inst, address)) ||
              (inst.OPCD == 19 && inst.SUBOP10 == 16 &&
               ((inst.BO & BO_DONT_DECREMENT_FLAG) == 0 ||
                (inst.BO & BO_DONT_CHECK_CONDITION) == 0)))
@@ -1086,7 +1081,7 @@ bool PPCAnalyzer::IsShortFunction(u32 address) const
       return true;
     // Another branch, something else that ends blocks, or a new return address.
     if ((PPCTables::GetOpInfo(inst, address)->flags & FL_ENDBLOCK) != 0 &&
-        (!IsMtspr(inst) || GetSPRIndex(inst) == SPR_LR))
+        !IsPassedSystemCall(inst) && (!IsMtspr(inst) || GetSPRIndex(inst) == SPR_LR))
     {
       return false;
     }
@@ -1394,6 +1389,8 @@ u32 PPCAnalyzer::Analyze(u32 address, CodeBlock* block, CodeBuffer* buffer,
   {
     if (m_join_threshold != 0 && i >= std::max<size_t>(skip_end, 1))
     {
+      if (StartsOwnLoop(address))
+        break;
       if (std::ranges::contains(loop.addresses, address))
       {
         // Once around.
@@ -1587,7 +1584,8 @@ u32 PPCAnalyzer::Analyze(u32 address, CodeBlock* block, CodeBuffer* buffer,
     {
       // Just pick the next instruction
       address += 4;
-      if (!conditional_continue && InstructionCanEndBlock(code[i]))  // right now we stop early
+      // right now we stop early
+      if (!conditional_continue && CanEndBlock(code[i].inst, code[i].opinfo))
       {
         found_exit = true;
         break;
@@ -1740,6 +1738,8 @@ u32 GetWrittenGPRs(UGeckoInstruction inst, const GekkoOPInfo* opinfo)
     written |= 1U << inst.RD;
   if (inst.OPCD == 46)  // lmw
     written |= ~0U << inst.RD;
+  if (inst.OPCD == 17)  // sc: what blocks go on after (see PPCAnalyzer::SetPassesSystemCalls)
+    written |= PPCAnalyzer::SYSTEM_CALL_GPRS;
   return written;
 }
 
@@ -1752,6 +1752,14 @@ void UpdateReturns(ReturnTracker* returns, const PPCAnalyzer::PathRules& rules,
   returns->Update(inst, GetWrittenGPRs(inst, opinfo));
 }
 }  // namespace
+
+bool PPCAnalyzer::StartsOwnLoop(u32 address) const
+{
+  if (!m_is_own_loop)
+    return false;
+  const auto result = m_reader.Read(address);
+  return result.valid && m_is_own_loop(address, result.hex);
+}
 
 // Goes along the path without making a block of it. max_depth: how many calls inside of each other
 // may be followed.
@@ -1772,6 +1780,8 @@ PPCAnalyzer::UsualPath PPCAnalyzer::FindUsualPath(u32 start, u32 max_instruction
         path.end = UsualPath::End::Loops;
       return path;
     }
+    if (address != start && StartsOwnLoop(address))
+      return path;
     addresses.push_back(address);
     ++path.instructions;
 
@@ -1818,7 +1828,7 @@ PPCAnalyzer::UsualPath PPCAnalyzer::FindUsualPath(u32 start, u32 max_instruction
         return path;
       }
     }
-    else if (inst.OPCD == 16 || (InstructionCanEndBlock(inst, opinfo) && !IsTrap(inst) &&
+    else if (inst.OPCD == 16 || (CanEndBlock(inst, opinfo) && !IsTrap(inst) &&
                                  !(rules.passes_interrupt_switches && switches.IsSwitch(inst))))
     {
       return path;
@@ -1920,6 +1930,8 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
     const u8 call = calls[returns.GetDepth()];
     if (count != 0 && count >= skip_end)
     {
+      if (StartsOwnLoop(address))
+        break;
       if (address == block->m_address && call == 0)
       {
         if (round_start == 0)

@@ -10,6 +10,7 @@
 //   jit waits ELF...                programs that wait for interrupts
 //   jit formats ELF...              programs with NaNs and doubles where singles are usual
 //   jit time COUNT SEED             the time base register
+//   jit order SEED COUNT            made-up ARM code after the scheduler has reordered it
 //   jit frames ELF...               a small game whose drawing code can be skipped
 //   jit functions FILE [PERCENT]    what can be skipped in a game (draw-code.py writes the file)
 //   jit hot LOG [ADDRESS...]        compiles the blocks of a game that dolphin.log lists
@@ -56,6 +57,7 @@
 #include "Core/HW/CPU.h"
 #include "Core/HW/GPFifo.h"
 #include "Core/HW/Memmap.h"
+#include "Core/HW/MemoryChanges.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/PowerPC/DrawCode/CallRecord.h"
 #include "Core/PowerPC/DrawCode/DrawFunctions.h"
@@ -64,6 +66,7 @@
 #include "Core/PowerPC/Interpreter/Interpreter_FPUtils.h"
 #include "Core/PowerPC/JitArm11/JitArm11.h"
 #include "Core/PowerPC/JitArm11/JitArm11Memory.h"
+#include "Core/PowerPC/JitArm11/KnownLoops.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PPCAnalyst.h"
@@ -488,6 +491,16 @@ struct HarnessAccess
     }
   }
   static void RetryFormatsAfter(JitArm11& j, u64 ticks) { j.m_format_retry_ticks = ticks; }
+  // What the code for these loops works with.
+  static auto GetLoopData(JitArm11& j)
+  {
+    return std::tie(j.m_wii_reverb, j.m_gamecube_reverb, j.m_table_search);
+  }
+  static u32 GetNumOwnRounds(JitArm11& j) { return j.m_num_own_rounds; }
+  static u32 GetLoopChecksum(JitArm11& j, u32 address, u32 num_instructions)
+  {
+    return j.GetLoopChecksum(address, num_instructions).value();
+  }
   static bool IsInHotRing(JitArm11& j, const JitBlock& b)
   {
     return b.near_begin >= j.m_hot_code.begin && b.near_begin < j.m_hot_code.end;
@@ -783,6 +796,8 @@ extern std::vector<unsigned char> g_gather;
 struct Snapshot
 {
   std::vector<u8> state, ram, exram, gather;
+  // The pages of RAM that the GPU may have got to see something new in (see MemoryChanges.h).
+  std::vector<u8> changes;
   void Take(size_t ram_bytes)
   {
     gather = g_gather;
@@ -790,12 +805,14 @@ struct Snapshot
     gather.insert(gather.end(), (u8*)g_ppc->gather_pipe_base_ptr, (u8*)g_ppc->gather_pipe_ptr);
     state.assign((u8*)g_ppc, (u8*)g_ppc + sizeof(*g_ppc));
     ram.assign(g_ram, g_ram + ram_bytes);
+    changes.assign(MemoryChanges::s_state.pages.begin(), MemoryChanges::s_state.pages.end());
   }
   void Restore() const
   {
     g_gather.clear();
     memcpy((void*)g_ppc, state.data(), state.size());
     memcpy(g_ram, ram.data(), ram.size());
+    std::ranges::copy(changes, MemoryChanges::s_state.pages.begin());
   }
   const PowerPC::PowerPCState& S() const { return *(const PowerPC::PowerPCState*)state.data(); }
 };
@@ -933,6 +950,19 @@ static std::string Compare(const Snapshot& ref, const Snapshot& jit, bool check_
                x, y);
       diff += buf;
     }
+  if (ref.changes != jit.changes)
+  {
+    int shown = 0;
+    for (size_t i = 0; i < ref.changes.size() && shown < 4; ++i)
+    {
+      if (ref.changes[i] == jit.changes[i])
+        continue;
+      snprintf(buf, sizeof buf, "  page %05zx: written back for the GPU by the %s only\n", i,
+               ref.changes[i] > jit.changes[i] ? "interpreter" : "jit");
+      diff += buf;
+      shown++;
+    }
+  }
   if (check_ram && ref.ram != jit.ram)
   {
     int shown = 0;
@@ -1224,7 +1254,13 @@ static void InitSystem()
       range(&g_test_fifo, sizeof(g_test_fifo), "FIFO"),
       range(system.GetMemory().GetL1Cache(), system.GetMemory().GetL1CacheSize(), "L1"),
   };
-  g_sim.readable = {range(g_region, g_region_size, "code")};
+  auto& exceptions = system.GetPowerPC().GetExceptionHistory();
+  g_sim.writable.push_back(range(&exceptions, sizeof(exceptions), "exceptions"));
+  auto& changes = MemoryChanges::s_state;
+  changes.time = 1;
+  g_sim.writable.push_back(range(&changes.pages, sizeof(changes.pages), "memory changes"));
+  g_sim.readable = {range(g_region, g_region_size, "code"),
+                    range(&changes, sizeof(changes), "memory changes")};
   auto& timing = system.GetCoreTiming().GetGlobals();
   timing.last_OC_factor_inverted = 1.0f;
   timing.fake_TB_start_value = 0x0000000123456789ull;
@@ -1243,6 +1279,11 @@ static void InitSystem()
   g_ev_poll = system.GetCoreTiming().RegisterEvent("poll", PollEvent);
   g_ev_irq = system.GetCoreTiming().RegisterEvent("irq", IrqEvent);
   g_sim.readable.push_back(range(g_jit, sizeof(*g_jit), "JitArm11"));
+  std::apply(
+      [&](auto&... reverb) {
+        (g_sim.writable.push_back(range(&reverb, sizeof(reverb), "reverb")), ...);
+      },
+      HarnessAccess::GetLoopData(*g_jit));
   // (A bit for each cache line of the memory that code can be in.)
   g_sim.readable.push_back(range(static_cast<JitBase*>(g_jit)->GetBlockCache()->GetBlockBitSet(),
                                  (0x02000000 + 0x04000000 + 0x02000000 + 0x40000) / 32 / 8 + 256,
@@ -1749,6 +1790,8 @@ int FuzzMain(int argc, char** argv);
 static int GameMain(int argc, char** argv);
 static int CompileMain(int argc, char** argv);
 static int FormatsMain(int argc, char** argv);
+static int LoopsMain(int argc, char** argv);
+static int OrderMain(int argc, char** argv);
 // A call of C++, with the state at the time.
 static void TraceCall(uint32_t target)
 {
@@ -2011,6 +2054,12 @@ int main(int argc, char** argv)
   if (getenv("MAX"))
     g_max_ticks = strtoull(getenv("MAX"), nullptr, 0);
   CoreTiming::g_max_slice_length = getenv("MAXSLICE") ? atoi(getenv("MAXSLICE")) : MAX_SLICE_LENGTH;
+  if (getenv("SAMPLES"))
+  {
+    SampleClock::MIN_DISTANCE = std::max(atoi(getenv("SAMPLES")), 1);
+    SampleClock::MAX_DISTANCE = SampleClock::MIN_DISTANCE * 3;
+    SampleClock::TIMED_CYCLES = SampleClock::MIN_DISTANCE / 3;
+  }
   if (getenv("FPTOL"))
     g_fp_tolerance = atof(getenv("FPTOL"));
   ChooseMultiplyAdds();
@@ -2018,13 +2067,19 @@ int main(int argc, char** argv)
   g_abi = getenv("ABI") ? atoi(getenv("ABI")) != 0 : !is_fuzz;
   g_abi_compare = g_abi && !is_fuzz;
   // Usually the time base stands still, as the JIT doesn't count the cycles of single instructions.
-  const bool is_time = argc > 1 && !strcmp(argv[1], "time");
+  const bool is_time = argc > 1 && (!strcmp(argv[1], "time") || !strcmp(argv[1], "loops"));
   if (!is_time)
     SystemTimers::TIMER_RATIO = 0x40000000;
   InitSystem();
-  if (is_time)
+  if (argc > 1 && !strcmp(argv[1], "time"))
   {
     const int rc = TimeMain(argc - 1, argv + 1);
+    fflush(stdout);
+    _exit(rc);
+  }
+  if (argc > 1 && !strcmp(argv[1], "order"))
+  {
+    const int rc = OrderMain(argc - 1, argv + 1);
     fflush(stdout);
     _exit(rc);
   }
@@ -2064,6 +2119,12 @@ int main(int argc, char** argv)
     fflush(stdout);
     _exit(rc);
   }
+  if (argc > 4 && !strcmp(argv[1], "loops"))
+  {
+    const int rc = LoopsMain(argc - 1, argv + 1);
+    fflush(stdout);
+    _exit(rc);
+  }
   if (argc > 2 && !strcmp(argv[1], "hot"))
   {
     const int rc = HotMain(argc - 1, argv + 1);
@@ -2087,3 +2148,5 @@ int main(int argc, char** argv)
 #include "formats.inc"
 #include "fuzz.inc"
 #include "game.inc"
+#include "loops.inc"
+#include "order.inc"

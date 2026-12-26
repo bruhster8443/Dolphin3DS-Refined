@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Common/BitSet.h"
@@ -317,9 +319,22 @@ public:
   void SetShortSkips(CanRunConditionally function) { m_can_run_conditionally = function; }
   // Whether a whole loop may become one block.
   void SetLoops(bool enabled) { m_finds_loops = enabled; }
+  // For JITs that have code of their own for some loops: says whether a round of one of them starts
+  // with this instruction. No block goes on in there from elsewhere. (Only for use with a join
+  // threshold.)
+  using IsOwnLoop = std::function<bool(u32 address, UGeckoInstruction first)>;
+  void SetOwnLoops(IsOwnLoop function) { m_is_own_loop = std::move(function); }
   // For JITs that find out by themselves which registers and flags the instructions use, and don't
   // need to know anything about them but where they lead: that saves a good part of the time.
   void SetRegisterUse(bool enabled) { m_finds_register_use = enabled; }
+  // For JITs that do a system call themselves if its handler only changes these registers and comes
+  // back: whether blocks go on after one.
+  static constexpr u32 SYSTEM_CALL_GPRS = (1U << 9) | (1U << 10);
+  void SetPassesSystemCalls(bool enabled) { m_passes_system_calls = enabled; }
+  bool IsPassedSystemCall(UGeckoInstruction inst) const
+  {
+    return m_passes_system_calls && inst.OPCD == 17;
+  }
   u32 Analyze(u32 address, CodeBlock* block, CodeBuffer* buffer, std::size_t block_size) const;
   // For code that runs often: the block is the way that the program usually goes from there, as far
   // as the history of its branches tells. That includes the functions it calls, if they're short
@@ -354,6 +369,7 @@ private:
     CROR
   };
 
+  bool CanEndBlock(UGeckoInstruction inst, const GekkoOPInfo* opinfo) const;
   bool CanSwapAdjacentOps(const CodeOp& a, const CodeOp& b) const;
   void ReorderInstructionsCore(u32 instructions, CodeOp* code, bool reverse,
                                ReorderType type) const;
@@ -419,6 +435,7 @@ private:
   };
   ShortSkip FindShortSkip(UGeckoInstruction inst, u32 address, u32 block_start) const;
   bool CanBeInLoop(u32 start) const;
+  bool StartsOwnLoop(u32 address) const;
   LoopPath FindLoopPath(u32 start) const;
 
   // Options
@@ -431,7 +448,9 @@ private:
   u32 m_join_threshold = 0;
   CanRunConditionally m_can_run_conditionally = nullptr;
   bool m_finds_loops = true;
+  IsOwnLoop m_is_own_loop;
   bool m_finds_register_use = true;
+  bool m_passes_system_calls = false;
 
   mutable InstructionReader m_reader;
 };

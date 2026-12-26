@@ -30,6 +30,7 @@
 #include "Core/HW/CPU.h"
 #include "Core/HW/GPFifo.h"
 #include "Core/HW/Memmap.h"
+#include "Core/HW/MemoryChanges.h"
 #include "Core/Host.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/Interpreter/Interpreter.h"
@@ -121,8 +122,9 @@ bool IsPureComputation(const GekkoOPInfo* info)
   }
 }
 
-// mtspr, mtsr and mtsrin may change the address translation, which generated code relies on.
-bool MayChangeTranslation(UGeckoInstruction inst)
+// Generated code relies on the address translation, which mtspr, mtsr and mtsrin may change, and on
+// what it knows about the time base.
+bool MayChangeAssumptions(UGeckoInstruction inst)
 {
   if (inst.OPCD != 31)
     return false;
@@ -133,7 +135,7 @@ bool MayChangeTranslation(UGeckoInstruction inst)
   const u32 spr = GetSPR(inst);
   return (spr >= SPR_IBAT0U && spr <= SPR_DBAT3L) || (spr >= SPR_IBAT4U && spr <= SPR_DBAT7L) ||
          spr == SPR_SDR || spr == SPR_HID0 || spr == SPR_HID2 || spr == SPR_HID4 ||
-         spr == SPR_MMCR0 || spr == SPR_MMCR1;
+         spr == SPR_MMCR0 || spr == SPR_MMCR1 || spr == SPR_TL_W || spr == SPR_TU_W;
 }
 }  // namespace
 
@@ -234,6 +236,8 @@ bool JitArm11::Init()
   m_context.core_timing = &m_system.GetCoreTiming();
   m_context.gpfifo = &m_system.GetGPFifo();
   m_context.system = &m_system;
+  m_context.exceptions = &m_system.GetPowerPC().GetExceptionHistory();
+  InitTimeBase();
   m_cpu_state = m_system.GetCPU().GetStatePtr();
   m_context.globals = {};
   m_context.mark = {};
@@ -272,6 +276,8 @@ bool JitArm11::Init()
   m_format_repairs.fill({});
   m_num_format_repairs = 0;
   m_num_format_changes = 0;
+  m_num_known_loops = 0;
+  m_num_own_rounds = 0;
   m_gqr_failures.clear();
   m_samples.clear();
   m_sample_ticks = 0;
@@ -333,11 +339,16 @@ bool JitArm11::Init()
   analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_BRANCH_FOLLOW);
   analyzer.SetJoinThreshold(24);
   analyzer.SetLoops(!m_is_compatible);
+  analyzer.SetOwnLoops(m_is_compatible ? PPCAnalyst::PPCAnalyzer::IsOwnLoop{} :
+                                         [this](u32 address, UGeckoInstruction first) {
+                                           return FindKnownLoop(address, first).has_value();
+                                         });
   analyzer.SetRegisterUse(false);
 
   if (!m_block_cache.Init())
     return false;
   m_context.lines_with_blocks = m_block_cache.GetBlockBitSet();
+  m_context.memory_changes = &MemoryChanges::s_state;
 
   code_block.m_stats = &js.st;
   code_block.m_gpa = &js.gpa;
@@ -494,6 +505,9 @@ void JitArm11::GenerateAsmRoutines()
   REV(R0, R0);
   B(m_dispatch_r0);
 
+  GenerateReturnFromException();
+  GenerateReadCR();
+
   // The FPRs don't have the formats that the block is compiled for. Called with BL, after which
   // there is a FormatCheck, with nothing in the registers yet.
   m_repair_formats = GetCodePtr();
@@ -509,13 +523,21 @@ void JitArm11::GenerateAsmRoutines()
   ADD(PC, CHECK_REG, Operand2::Imm(sizeof(FormatCheck)), CC_NE);
   B(m_exit_to_r0);
 
+  if (!m_is_compatible)
+  {
+    m_loop_runner.GenerateCode(this);
+    m_wii_reverb.GenerateCode(this, m_loop_runner);
+    m_gamecube_reverb.GenerateCode(this, m_loop_runner);
+    m_table_search.SetUp(m_loop_runner);
+  }
+
   JitArm11Memory::FlushCode(m_enter_code, GetCodePtr());
 
   // Guest registers are in PowerPCState by then.
   constexpr u32 STATE = (1U << PPC_REG) | (1U << DOWNCOUNT_REG);
   constexpr u32 ADDRESS = 1U << R0;
   constexpr u32 RETURN_TAG = 1U << R1;
-  m_scheduler.SetWaysOut(std::array<Scheduler::WayOut, 10>{{
+  m_scheduler.SetWaysOut(std::array<Scheduler::WayOut, 11>{{
       {m_dispatcher, STATE},
       {m_dispatch_r0, STATE | ADDRESS},
       {m_dispatch_npc, STATE},
@@ -526,6 +548,7 @@ void JitArm11::GenerateAsmRoutines()
       {m_dispatcher_exit, STATE},
       {m_end_idle_slice, STATE | ADDRESS},
       {m_speculation_failed, STATE},
+      {m_return_from_exception, STATE | ADDRESS},
   }});
 }
 
@@ -542,6 +565,7 @@ void JitArm11::PrepareToRun()
     m_dce_snapshot = dce;
     m_clear_requested = true;
   }
+  UpdateTimeBase();
   if (m_clear_requested)
     SetBlocksAside(false);
   if (m_assumptions_changed)
@@ -601,6 +625,7 @@ void JitArm11::Run()
   {
     m_short_breaks_left = MAX_SHORT_BREAKS;
     // Start a new timing slice. Exceptions may change the PC.
+    if (!core_timing.ContinueSlice())
     {
       const CpuProfile::Scope events(CpuProfile::Activity::Events);
       core_timing.Advance();
@@ -904,11 +929,15 @@ void JitArm11::Jit(u32 address)
 // Returns false if there wasn't enough room for the block's code.
 bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
 {
-  const bool allows_skips = !m_is_compatible && !IsDebuggingEnabled() && !IsBranchWatchEnabled() &&
+  // The settings for games that don't work, and for finding out why, get simpler blocks.
+  const bool follows_path = !m_is_compatible && !IsDebuggingEnabled() && !IsBranchWatchEnabled() &&
                             !bJITOff && !bJITIntegerOff && !bJITBranchOff;
-  analyzer.SetShortSkips(allows_skips ? &CanRunConditionally : nullptr);
+  analyzer.SetShortSkips(follows_path ? &CanRunConditionally : nullptr);
+  analyzer.SetPassesSystemCalls(!m_is_compatible && !IsDebuggingEnabled() && !bJITOff &&
+                                !bJITSystemRegistersOff && IsSupervisorMode() &&
+                                HasUsualSystemCallHandler());
   const u32 next_pc =
-      m_is_hot && !IsDebuggingEnabled() ?
+      follows_path ?
           analyzer.AnalyzeUsualPath(address, &code_block, &m_code_buffer,
                                     {.history = m_branch_history,
                                      .other_starts = m_hot_blocks,
@@ -925,7 +954,7 @@ bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
     return true;
   }
   CheckCalls();
-  // The way around that loop is known now, and only a hot block may take it.
+  // The way around that loop is known now. Its block may be older than that.
   if (code_block.m_leads_to_busy_wait && !IsHot(next_pc))
     MakeHot(next_pc);
 
@@ -977,6 +1006,7 @@ bool JitArm11::DoJit(u32 address, JitBlock* b, u32 next_pc)
   m_exit_formats.clear();
   m_unchecked_guests = 0;
   m_block_ended = false;
+  m_time_base_end = nullptr;
 
   AnalyzeBlock(next_pc);
   b->undefined_after_returns = GetUndefinedMask(m_changes & m_undefined);
@@ -984,9 +1014,14 @@ bool JitArm11::DoJit(u32 address, JitBlock* b, u32 next_pc)
   b->normalEntry = b->checked_entry = GetWritableCodePtr();
   InitRegCache();
   if (CompileCacheLoop())
+  {
     m_block_ended = true;
+  }
   else
+  {
+    CompileKnownLoop();
     EmitLoopEntry();
+  }
 
   auto& cpu = m_system.GetCPU();
   auto& breakpoints = m_system.GetPowerPC().GetBreakPoints();
@@ -1033,14 +1068,15 @@ bool JitArm11::DoJit(u32 address, JitBlock* b, u32 next_pc)
     // by an exception check.
     const bool check_exceptions = (jo.memcheck && (op.opinfo->flags & FL_LOADSTORE) != 0) ||
                                   (!op.canEndBlock && ShouldHandleFPExceptionForInstruction(&op));
-    if (check_exceptions || !CompileNative(op))
+    const bool is_native = !check_exceptions && CompileNative(op);
+    if (!is_native)
       FallBackToInterpreter(op, check_exceptions);
     if (m_block_ended)
       break;
 
     if (m_steady_written != 0)
       EmitSteadyGuestUpdates(op.address + 4, js.downcountAmount);
-    if (MayChangeTranslation(op.inst))
+    if (!is_native && MayChangeAssumptions(op.inst))
     {
       EmitPendingCompares(m_compares, m_regs);
       EmitSlowExit(m_regs, op.address + 4, js.downcountAmount);
@@ -1057,7 +1093,7 @@ bool JitArm11::DoJit(u32 address, JitBlock* b, u32 next_pc)
   b->far_begin = GetWritableCodePtr();
   EmitFarCode();
   EmitEntry(b);
-  if (m_is_hot && !HasWriteFailed())
+  if (!m_is_compatible && !HasWriteFailed())
     ScheduleMainPath(*b);
   EmitAccessExitTable(b->checked_entry);
 
@@ -1078,9 +1114,15 @@ void JitArm11::ScheduleMainPath(const JitBlock& b)
   for (const AccessExit& access_exit : m_access_exits)
     m_scheduled_accesses.push_back({get_index(access_exit.access), get_index(access_exit.exit)});
 
-  m_scheduler.Run({reinterpret_cast<u32*>(b.checked_entry), get_index(GetCodePtr())},
-                  get_index(b.far_begin), m_scheduled_accesses);
+  const std::span<u32> code{reinterpret_cast<u32*>(b.checked_entry), get_index(GetCodePtr())};
+  const size_t main_count = get_index(b.far_begin);
+  if (!m_is_hot)
+  {
+    m_scheduler.RunQuickly(code, main_count, m_scheduled_accesses);
+    return;
+  }
 
+  m_scheduler.Run(code, main_count, m_scheduled_accesses);
   for (size_t i = 0; i < m_access_exits.size(); ++i)
     m_access_exits[i].access = b.checked_entry + m_scheduled_accesses[i].access * sizeof(u32);
 }
@@ -1568,6 +1610,13 @@ bool JitArm11::HandleFunctionHooking(u32 address)
   return true;
 }
 
+// When the code finds XER[SO] set for the first time. All registers are in PowerPCState.
+void JitArm11::EmitSummaryOverflowCall()
+{
+  LDR(R0, PPC_REG, CTX_OFF(jit));
+  EmitCall(reinterpret_cast<const void*>(&SummaryOverflowHelper));
+}
+
 void JitArm11::EmitInterpreterCall(UGeckoInstruction inst, const GekkoOPInfo* info)
 {
   const bool needs_downcount = !IsPureComputation(info);
@@ -1617,8 +1666,7 @@ void JitArm11::FallBackToInterpreter(const PPCAnalyst::CodeOp& op, bool check_ex
     AddFarCode(overflow.branch, [this, regs = overflow.regs, compares = m_compares, pc, cycles] {
       EmitPendingCompares(compares, regs);
       EmitExitStores(regs, LIVE_ALL);  // before the call, which doesn't keep all registers
-      LDR(R0, PPC_REG, CTX_OFF(jit));
-      EmitCall(reinterpret_cast<const void*>(&SummaryOverflowHelper));
+      EmitSummaryOverflowCall();
       EmitSubtractCycles(cycles);
       EmitJumpWithAddress(pc + 4, m_exit_to_r0);
     });
@@ -1660,6 +1708,8 @@ bool JitArm11::CompileNative(const PPCAnalyst::CodeOp& op)
     return false;
 
   const UGeckoInstruction inst = op.inst;
+  if (m_info->cr_bit >= 0)
+    return CompileReadCRBit(inst);
   switch (inst.OPCD)
   {
   case 7:   // mulli
@@ -1685,12 +1735,17 @@ bool JitArm11::CompileNative(const PPCAnalyst::CodeOp& op)
   case 18:  // b
     return !bJITBranchOff && !IsBranchWatchEnabled() && CompileBranch(inst);
 
+  case 17:  // sc
+    return !bJITSystemRegistersOff && CompileSystemCall();
+
   case 19:
     switch (inst.SUBOP10)
     {
     case 16:   // bclr
     case 528:  // bcctr
       return !bJITBranchOff && !IsBranchWatchEnabled() && CompileBranch(inst);
+    case 50:  // rfi
+      return !bJITSystemRegistersOff && CompileRfi();
     case 150:  // isync: nothing to do
       return !bJITSystemRegistersOff;
     case 0:    // mcrf
@@ -1711,8 +1766,13 @@ bool JitArm11::CompileNative(const PPCAnalyst::CodeOp& op)
     switch (inst.SUBOP10)
     {
     case 339:  // mfspr
+    case 371:  // mftb
     case 467:  // mtspr
       return !bJITSystemRegistersOff && CompileSystemRegister(inst);
+    case 19:  // mfcr
+      return !bJITSystemRegistersOff && CompileMfcr(inst);
+    case 144:  // mtcrf
+      return !bJITSystemRegistersOff && CompileMtcrf(inst);
     case 83:  // mfmsr
       return !bJITSystemRegistersOff && CompileMfmsr(inst);
     case 146:  // mtmsr
@@ -1725,10 +1785,10 @@ bool JitArm11::CompileNative(const PPCAnalyst::CodeOp& op)
       return !bJITSystemRegistersOff;
     case 1014:  // dcbz
       return !bJITLoadStoreOff && CompileDcbz(inst);
-    case 54:  // dcbst: nothing to do without an emulated data cache
-      return !bJITLoadStoreOff && CanUseFastMemory();
+    case 54:  // dcbst
+      return !bJITLoadStoreOff && CompileDcbst(inst);
     case 470:  // dcbi: the same, but not for user mode
-      return !bJITLoadStoreOff && CanUseFastMemory() && IsSupervisorMode();
+      return !bJITLoadStoreOff && IsSupervisorMode() && CompileDcbst(inst);
     case 86:  // dcbf
       return !bJITLoadStoreOff && CompileDcbf(inst);
     case 534:  // lwbrx

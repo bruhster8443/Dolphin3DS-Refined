@@ -45,6 +45,8 @@ LINK_32 := -m32 -no-pie
 # With this in its flags, a program gets the code that is only there on a 3DS.
 ON_3DS := -D__3DS__
 
+comma := ,
+
 PROGRAMS :=
 all:
 
@@ -92,8 +94,8 @@ CODE_EMITTER := $(addprefix Core/PowerPC/JitArm11/, Arm11Emitter Arm11Scheduler)
 # ---- The JIT ----
 
 JIT_PATCHED := $(OUT)/jit/patched
-JIT_HEADERS := $(addprefix $(JIT_PATCHED)/Core/, PowerPC/JitArm11/JitArm11.h HW/SystemTimers.h \
-  PowerPC/Interpreter/Interpreter_FPUtils.h)
+JIT_HEADERS := $(addprefix $(JIT_PATCHED)/Core/, PowerPC/JitArm11/JitArm11.h \
+  PowerPC/JitArm11/SampleClock.h HW/SystemTimers.h PowerPC/Interpreter/Interpreter_FPUtils.h)
 $(JIT_PATCHED)/%: $(CORE)/% $(HERE)/jit/patch.py
 	@mkdir -p $(@D)
 	python3 $(HERE)/jit/patch.py $< $@
@@ -107,9 +109,9 @@ JIT_CORE := $(addprefix Core/, CPUThreadConfigCallback Config/MainSettings \
     FrameRecorder_Plain GameKnowledge RecordDump Skipper) \
   $(addprefix Core/PowerPC/Interpreter/Interpreter, _Branch _Integer _LoadStore \
     _LoadStorePaired _Paired _SystemRegisters _Tables) Core/PowerPC/Interpreter/Interpreter
-# (JitArm11Memory.cpp is the part for the 3DS's memory. harness.cpp has its own. And system.cpp has a
-# clock that goes with the game.)
-JIT_FILES := $(patsubst $(CORE)/%.cpp,%,$(filter-out %/JitArm11Memory.cpp, \
+# (JitArm11Memory.cpp is the part for the 3DS's memory. harness.cpp has its own, and its own list of
+# known loops. And system.cpp has a clock that goes with the game.)
+JIT_FILES := $(patsubst $(CORE)/%.cpp,%,$(filter-out %/JitArm11Memory.cpp %/KnownLoops.cpp, \
   $(wildcard $(CORE)/Core/PowerPC/JitArm11/*.cpp)))
 $(eval $(call program,jit,$(JIT_CORE) $(JIT_FILES) $(VERTEX_LOADER) patched/Core/CoreTiming \
   patched/Core/HW/Memmap patched/Core/PowerPC/Interpreter/Interpreter_FloatingPoint \
@@ -131,7 +133,7 @@ $(eval $(call program,vertices,$(VERTEX_LOADER) $(CODE_EMITTER) \
   -I$(HERE)/arm/include $(FLAGS_32) -fno-exceptions,$(LINK_32)))
 
 LIBRARY_FLAGS := -m32 -msse2 -mfpmath=sse -O2 -g1 -w -D__3DS__ -I$(HERE)/libraries
-LIBRARY_OBJECTS := $(patsubst %,$(OUT)/libctru-objects/%.o, gpu shaderProgram shbin) \
+LIBRARY_OBJECTS := $(patsubst %,$(OUT)/libctru-objects/%.o, gpu gx gxqueue shaderProgram shbin) \
   $(patsubst %,$(OUT)/citro3d-objects/%.o, attribs base buffers drawArrays drawElements effect \
     framebuffer immediate renderqueue texenv texture uniforms)
 $(LIBCTRU)/libctru/include/3ds.h:
@@ -145,8 +147,8 @@ $(OUT)/citro3d-objects/%.o: $(CITRO3D)/include/citro3d.h $(LIBCTRU)/libctru/incl
 	@mkdir -p $(@D)
 	$(CC) $(LIBRARY_FLAGS) -I$(CITRO3D)/include -I$(LIBCTRU)/libctru/include -c $(CITRO3D)/source/$*.c -o $@
 
-$(eval $(call program,gpu,$(VERTEX_LOADER) $(CODE_EMITTER) \
-  $(addprefix VideoBackends/Software/, CTRGPU CTRGPUDraw CTRGPUReport CTRGPUState CTRGPUTev \
+$(eval $(call program,gpu,$(VERTEX_LOADER) $(CODE_EMITTER) Core/HW/MemoryChanges \
+  $(addprefix VideoBackends/Software/, CTRGPU CTRGPUDraw CTRGPUKept CTRGPUReport CTRGPUState CTRGPUTev \
     CTRGPUTextures CTRGPUWatchdog CTRVertex CTRVertexCopy Clipper SWBoundingBox SWEfbInterface SetupUnit \
     Tev TextureSampler TransformUnit) \
   $(addprefix VideoCommon/, BPFunctions BPMemory IndexGenerator PixelShaderManager \
@@ -165,8 +167,8 @@ $(eval $(call program,copies,$(addprefix VideoCommon/, BPMemory TextureDecoder_C
   $(FLAGS_32) -fno-exceptions -I$(OUT)/copies -idirafter $(LIBCTRU)/libctru/include,$(LINK_32)))
 $(objects-copies): | $(OUT)/copies/copy_formats.inc $(LIBCTRU)/libctru/include/3ds.h
 
-COMMAND_READER := $(VERTEX_LOADER) $(addprefix VideoCommon/, BPMemory BPStructs DirectCommands Fifo \
-  GeometryShaderManager OpcodeDecoding PixelShaderManager TMEM TextureDecoder_Common \
+COMMAND_READER := $(VERTEX_LOADER) Core/HW/MemoryChanges $(addprefix VideoCommon/, BPMemory BPStructs \
+  DirectCommands Fifo GeometryShaderManager OpcodeDecoding PixelShaderManager TMEM TextureDecoder_Common \
   VertexLoaderManager XFMemory XFStateManager XFStructs)
 $(eval $(call program,commands,$(COMMAND_READER) ./commands/stubs \
   ./commands/test_commands,-I$(HERE)/commands/include $(FLAGS_32),$(LINK_32)))
@@ -180,14 +182,17 @@ $(eval $(call program,ahead,$(COMMAND_READER) $(addprefix VideoCommon/, AsyncReq
 
 $(eval $(call program,frameskip,./frameskip/test_frameskip,$(FLAGS_64),))
 
-# ---- Timed events and the FIFO, against the code from before the port ----
+# ---- Timed events, IOS and the FIFO, against the code from before the port ----
 
 ORIGINAL_FILES := AudioCommon/Mixer.cpp AudioCommon/Mixer.h \
   $(addprefix Core/, CoreTiming.cpp CoreTiming.h DSP/DSPAccelerator.cpp \
     DSP/DSPAccelerator.h) \
-  $(foreach name, AudioInterface DSP GPFifo ProcessorInterface SystemTimers VideoInterface, \
-    Core/HW/$(name).cpp Core/HW/$(name).h) \
-  Core/HW/DSPHLE/UCodes/AXVoice.h VideoCommon/CommandProcessor.cpp VideoCommon/CommandProcessor.h
+  $(foreach name, AudioInterface DSP DVD/DVDInterface GPFifo ProcessorInterface SystemTimers \
+      VideoInterface, Core/HW/$(name).cpp Core/HW/$(name).h) \
+  Core/HW/DSPHLE/UCodes/AXVoice.h Core/IOS/Device.h Core/IOS/IOS.cpp Core/IOS/IOS.h \
+  Core/IOS/Network/KD/NetKDRequest.h \
+  $(foreach name, BTEmu WiimoteDevice, $(addprefix Core/IOS/USB/Bluetooth/$(name), .cpp .h)) \
+  VideoCommon/CommandProcessor.cpp VideoCommon/CommandProcessor.h
 # (This file has the list of them.)
 $(ORIGINAL)/done: $(HERE)/original.patch $(HERE)/Makefile
 	@mkdir -p $(sort $(dir $(addprefix $(ORIGINAL)/,$(ORIGINAL_FILES))))
@@ -202,11 +207,27 @@ TIMING := $(addprefix Core/, CoreTiming HW/AudioInterface HW/DSP HW/ProcessorInt
   HW/SystemTimers HW/VideoInterface)
 TIMING_REST := $(addprefix Core/, CPUThreadConfigCallback Config/GraphicsSettings \
   Config/MainSettings HW/MMIO) $(addprefix ./timing/, active_config stubs sysconf test_timing)
-$(eval $(call program,timing,$(TIMING) $(TIMING_REST),$(FLAGS_32) $(ON_3DS) -DNEW_CODE, \
-  $(LINK_32),$(COMMON_OBJECTS)))
-$(eval $(call program,timing-original,$(addprefix original/,$(TIMING)) $(TIMING_REST), \
-  -I$(ORIGINAL) $(FLAGS_32) $(ON_3DS),$(LINK_32),$(COMMON_OBJECTS)))
+TIMING_DISC := Core/HW/DVD/DVDInterface
+TIMING_PATCHED := $(OUT)/timing/patched
+$(TIMING_PATCHED)/%: $(CORE)/% $(HERE)/jit/patch.py
+	@mkdir -p $(@D)
+	python3 $(HERE)/jit/patch.py $< $@
+$(eval $(call program,timing,$(TIMING) $(TIMING_DISC) Core/HW/StreamADPCM $(TIMING_REST), \
+  -I$(TIMING_PATCHED) $(FLAGS_32) $(ON_3DS) -DNEW_CODE,$(LINK_32),$(COMMON_OBJECTS)))
+$(objects-timing): | $(TIMING_PATCHED)/Core/PowerPC/JitArm11/SampleClock.h
+$(eval $(call program,timing-original,$(addprefix original/,$(TIMING) $(TIMING_DISC)) \
+  Core/HW/StreamADPCM $(TIMING_REST),-I$(ORIGINAL) $(FLAGS_32) $(ON_3DS),$(LINK_32), \
+  $(COMMON_OBJECTS)))
 $(objects-timing-original): | $(ORIGINAL)/done
+
+IOS := $(TIMING) $(addprefix Core/IOS/USB/Bluetooth/, BTEmu WiimoteDevice)
+IOS_REST := $(filter-out ./timing/test_timing,$(TIMING_REST)) ./ios/kernel ./ios/test_ios \
+  $(addprefix Core/, HW/WII_IPC IOS/Device IOS/USB/Common IOS/USB/USBV0 IOS/VersionInfo)
+$(eval $(call program,ios,$(IOS) $(IOS_REST),$(FLAGS_32) $(ON_3DS) -DWITH_IOS, \
+  $(LINK_32),$(COMMON_OBJECTS)))
+$(eval $(call program,ios-original,$(addprefix original/,$(IOS)) $(IOS_REST), \
+  -I$(ORIGINAL) $(FLAGS_32) $(ON_3DS) -DWITH_IOS,$(LINK_32),$(COMMON_OBJECTS)))
+$(objects-ios-original): | $(ORIGINAL)/done
 
 FIFO := Core/HW/GPFifo VideoCommon/CommandProcessor
 FIFO_REST := Core/HW/MMIO Core/HW/ProcessorInterface ./fifo/stubs ./fifo/test_fifo
@@ -287,6 +308,13 @@ $(OUT)/app/Dolphin3DS/UI/Canvas.o: $(UI_FONTS)
 
 $(eval $(call program,folders,Dolphin3DS/CardFolders ./folders/test_folders, \
   -I$(HERE)/libraries $(FLAGS_64),))
+
+# ---- Reading ahead from the disc image ----
+
+# (The linker sends its calls of malloc() to the test.)
+$(eval $(call program,disc,$(addprefix Core/HW/DVD/,DVDThread ReadAhead) DiscIO/Filesystem \
+  ./disc/console ./disc/test_disc ./libraries/zlib,$(FLAGS_32) $(ON_3DS) -fno-access-control, \
+  $(LINK_32) -Wl$(comma)--wrap=malloc -Wl$(comma)--wrap=free,$(COMMON_OBJECTS)))
 
 # ---- The emulated Wii's file system ----
 

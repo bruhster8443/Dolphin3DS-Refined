@@ -23,24 +23,27 @@ TIME_LIMIT = 900
 
 # How the compiled programs run on the JIT. The first is what compilers and games do, and the others
 # add interrupts at odd times, recompiled hot blocks, or turn the newer parts of the JIT off. With
-# sessions, a program runs once more with the code that the JIT has kept in a file.
+# sessions, a program runs once more with the code that the JIT has kept in a file. With first-runs,
+# it's all as on a 3DS: code only gets compiled after the interpreter has run it a few times.
 JIT_SETTINGS = {
     "usual": {"ABI": "1"},
-    "interrupts": {"IRQ": "997"},
+    "interrupts": {"IRQ": "997", "SAMPLES": "1200"},
     "hot-blocks": {"TIERS": "1", "HISTORY": "100", "IRQ": "1501"},
     "compatible": {"COMPAT": "1", "TIERS": "1"},
     "sessions": {"SESSIONS": "1", "TIERS": "1", "HISTORY": "100", "ABI": "1"},
+    "first-runs": {"FIRSTRUNS": "1", "TIERS": "1", "ABI": "1", "IRQ": "2503"},
 }
 
 # What there's more of in random programs, in percent: accesses to arrays and loops with pointers,
-# or short branches, or functions with a stack frame, which call others. The last ones keep to the
-# rules for function calls, start in the interpreter, and only sometimes take the usual path of their
-# hot blocks.
+# or short branches, or functions with a stack frame, which call others, or what operating systems
+# do, such as exceptions and special registers. The fourth ones keep to the rules for function calls,
+# start in the interpreter, and only sometimes take the usual path of their hot blocks.
 RANDOM_PROGRAMS = [
     {"FRAMES": "80"},
     {"ARRAYS": "50"},
     {"ARRAYS": "40", "SKIPS": "20"},
     {"ABI": "1", "FIRSTRUNS": "1", "FRAMES": "50", "HISTORY": "60"},
+    {"SYSTEM": "35", "SKIPS": "10"},
 ]
 
 # After LEARN percent of the frames, it finds out what can be skipped.
@@ -54,6 +57,9 @@ FRAMES_SETTINGS = [
 
 # Also for the programs whose numbers are unusual at first.
 WAITS_SETTINGS = [{"ABI": "1"}, {"TIERS": "1"}, {"TIERS": "1", "FIRSTRUNS": "1"}]
+
+# The loops that the JIT has its own code for.
+LOOPS_SETTINGS = [{}, {"ABI": "1"}]
 
 
 # What may be wrong with the SD card when the app starts.
@@ -99,7 +105,9 @@ def tests(programs, guests, elf, scale, seed):
         for path in guests.glob(f"{folder}/*.elf")
     )
     systems = sorted(guests.glob("os/*.elf"))
-    limits = {"FPTOL": "5e-7", "MAX": "10000000"}
+    # (With FUSED, the simulated CPU doesn't round between the two steps of a multiply-add, so the
+    # results don't depend on whether the JIT has kept a number as a single or as a double.)
+    limits = {"FPTOL": "5e-7", "MAX": "10000000", "FUSED": "1"}
 
     for name, settings in JIT_SETTINGS.items():
         yield f"jit-programs-{name}", [
@@ -123,11 +131,11 @@ def tests(programs, guests, elf, scale, seed):
             program(
                 "jit",
                 "fuzz",
-                str(seed + 1000 * (4 * i + k)),
+                str(seed + 1000 * (len(JIT_SETTINGS) * k + i)),
                 count(250),
-                settings=settings | RANDOM_PROGRAMS[k],
+                settings=settings | more,
             )
-            for k in range(4)
+            for k, more in enumerate(RANDOM_PROGRAMS)
         ]
 
     # (Unoptimized code is too slow for so many interrupts.)
@@ -149,7 +157,17 @@ def tests(programs, guests, elf, scale, seed):
         for path, settings in zip(formats, WAITS_SETTINGS)
     ]
 
+    loops = sorted(guests.glob("loops/*.elf"))
+    yield "jit-loops", [
+        program("jit", "loops", str(seed + 1000 * i), count(250), path, settings=settings)
+        for path in loops
+        for i, settings in enumerate(LOOPS_SETTINGS)
+    ]
+
     yield "jit-time", [program("jit", "time", count(20000), seeds[0])]
+    yield "jit-order", [
+        program("jit", "order", str(seed + 1000000 * i), count(20000)) for i in range(4)
+    ]
 
     yield "vertices", [program("vertices", count(20000), seeds[0])]
     yield "vertices-changes", [program("vertices", "dirty", count(10000), seeds[0])]
@@ -161,8 +179,11 @@ def tests(programs, guests, elf, scale, seed):
         program("gpu", "watchdog"),
         program("gpu", "broken"),
     ]
+    yield "gpu-interruptions", [program("gpu", "interruptions", count(50), s) for s in seeds]
     yield "gpu-state", [program("gpu", "state", count(20), s) for s in seeds]
     yield "gpu-room", [program("gpu", "room", count(25), s) for s in seeds]
+    yield "gpu-scenes", [program("gpu", "scenes", count(20), s) for s in seeds]
+    yield "gpu-kept", [program("gpu", "kept", count(25), s) for s in seeds]
     yield "gpu-compare", [program("gpu", "compare", count(50), s) for s in seeds]
     yield "gpu-numbers", [program("gpu", "numbers", count(500), seeds[0])]
     yield "gpu-textures", [
@@ -179,12 +200,18 @@ def tests(programs, guests, elf, scale, seed):
     yield "commands-ahead", [
         program("commands", "check", count(100), s, settings={"AHEAD": "1"}) for s in seeds
     ]
+    yield "commands-lists", [
+        *[program("commands", "lists", count(25), s) for s in seeds],
+        *[program("commands", "lists", count(25), s, settings={"AHEAD": "1"}) for s in seeds],
+        program("commands", "unnoticed"),
+        *[program("commands", "pages", count(300000), s) for s in seeds],
+    ]
     yield "ahead", [program("ahead", s, count(60), "500") for s in seeds]
-    for name in ("fifo", "timing"):
+    for name, *length in (("fifo", "300"), ("timing", "300"), ("ios",)):
         yield name, [
             Run(
-                [programs / name, s, count(500), "300"],
-                same_as=[programs / f"{name}-original", s, count(500), "300"],
+                [programs / name, s, count(500), *length],
+                same_as=[programs / f"{name}-original", s, count(500), *length],
             )
             for s in seeds
         ]
@@ -193,6 +220,11 @@ def tests(programs, guests, elf, scale, seed):
     yield "output", [program("output", str(seed + 10 * i), count(10), "1000") for i in range(4)]
     yield "voices", [program("voices", count(20000), seeds[0])]
     yield "voices-arm11", [program("voices-arm11", count(20000), seeds[0])]
+
+    yield "disc", [
+        *[program("disc", "cases", str(seed + 30 * i), count(30)) for i in range(4)],
+        *[program("disc", "threads", str(seed + 20 * i), count(20)) for i in range(2)],
+    ]
 
     yield "app", [program("app", programs.parent / "sd-card")]
     yield "folders", [

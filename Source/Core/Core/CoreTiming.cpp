@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -115,6 +116,10 @@ void CoreTimingManager::Init()
   // executing the first PPC cycle of each slice to prepare the slice length and downcount for
   // that slice.
   m_is_global_timer_sane = true;
+  m_current_event_time = 0;
+#ifdef __3DS__
+  m_sample_clock = {};
+#endif
 
   // Reset data used by the throttling system
   ResetThrottle(0);
@@ -205,6 +210,10 @@ void CoreTimingManager::DoState(PointerWrap& p)
   p.Do(m_event_fifo_id);
 
   p.DoMarker("CoreTimingData");
+#ifdef __3DS__
+  // (The time may have gone back.)
+  m_sample_clock = {};
+#endif
 
   MoveEvents();
   p.DoEachElement(m_event_queue, [this](PointerWrap& pw, Event& ev) {
@@ -338,19 +347,45 @@ void CoreTimingManager::RemoveAllEvents(EventType* event_type)
   RemoveEvent(event_type);
 }
 
+void CoreTimingManager::BringForward(const EventType* event_type, s64 period, u64 ticks,
+                                     u64 userdata)
+{
+  const auto event = std::ranges::find_if(m_event_queue, [&](const Event& e) {
+    return e.type == event_type && e.userdata == userdata;
+  });
+  if (event == m_event_queue.end())
+    return;
+
+  // Times until this one are over. (An event that is called late doesn't change what others see.)
+  const u64 time_done = m_is_global_timer_sane ? m_current_event_time : GetTicks();
+  const s64 earliest = static_cast<s64>(
+      std::min<u64>(std::max(ticks, time_done + 1), std::numeric_limits<s64>::max()));
+  const s64 periods = event->time > earliest ? (event->time - earliest) / period : 0;
+  if (periods == 0)
+    return;
+
+  const s64 time = event->time - periods * period;
+  event->time = time;
+  std::ranges::make_heap(m_event_queue, std::ranges::greater{});
+  if (!m_is_global_timer_sane)
+    ForceExceptionCheck(time - static_cast<s64>(GetTicks()));
+}
+
 void CoreTimingManager::ForceExceptionCheck(s64 cycles)
 {
   cycles = std::max<s64>(0, cycles);
   auto& ppc_state = m_system.GetPPCState();
+#ifdef __3DS__
+  // (Also if the slice ends sooner: that may only be for the profile.)
+  m_sample_clock.LimitSlice(m_globals.global_timer + m_globals.slice_length -
+                            DowncountToCycles(ppc_state.downcount) + cycles);
+#endif
   if (DowncountToCycles(ppc_state.downcount) > cycles)
   {
     // downcount is always (much) smaller than MAX_INT so we can safely cast cycles to an int here.
     // Account for cycles already executed by adjusting the m_globals.slice_length
     m_globals.slice_length -= DowncountToCycles(ppc_state.downcount) - static_cast<int>(cycles);
     ppc_state.downcount = CyclesToDowncount(static_cast<int>(cycles));
-#ifdef __3DS__
-    m_sample_clock.ShortenSlice();
-#endif
   }
 }
 
@@ -396,6 +431,7 @@ void CoreTimingManager::Advance()
     const Common::CTR::CpuProfile::Scope scope(Common::CTR::CpuProfile::Activity::Events,
                                                reinterpret_cast<uintptr_t>(evt.type));
 #endif
+    m_current_event_time = evt.time;
     evt.type->callback(m_system, evt.userdata, m_globals.global_timer - evt.time);
   }
 
@@ -587,8 +623,28 @@ bool CoreTimingManager::UseSyncOnSkipIdle() const
   return m_config_sync_on_skip_idle;
 }
 
+#ifdef __3DS__
+bool CoreTimingManager::ContinueSlice()
+{
+  auto& ppc_state = m_system.GetPPCState();
+  const s64 now =
+      m_globals.global_timer + m_globals.slice_length - DowncountToCycles(ppc_state.downcount);
+  const s64 rest = m_sample_clock.GetRest(now);
+  if (rest <= 0)
+    return false;
+  m_globals.global_timer = now;
+  m_globals.slice_length = m_sample_clock.StartSlice(now, static_cast<int>(rest));
+  ppc_state.downcount = CyclesToDowncount(m_globals.slice_length);
+  return true;
+}
+#endif
+
 bool CoreTimingManager::TryStartNextSlice()
 {
+#ifdef __3DS__
+  if (ContinueSlice())
+    return true;
+#endif
   auto& ppc_state = m_system.GetPPCState();
   if (!m_ts_queue.Empty() || m_event_queue.empty() || ppc_state.Exceptions != 0)
     return false;
