@@ -45,6 +45,7 @@ constexpr UI::Color CYAN{0, 255, 255};
 constexpr UI::Color PLAY{74, 134, 232};
 constexpr UI::Color WHITE_TEXT{255, 255, 255};
 constexpr UI::Color SOFT_TEXT{160, 180, 205};
+constexpr UI::Color EDITED{255, 220, 40};
 constexpr UI::Rect HEADER{0, 0, 320, 20};
 constexpr UI::Rect FOOTER{0, 219, 320, 21};
 constexpr UI::Rect STATUS_CARD{6, 150, 308, 61};
@@ -56,7 +57,19 @@ constexpr UI::Rect RESUME{5, 25, 310, 45};
 constexpr UI::Rect HOME_BUTTONS[] = {
     {3, 78, 154, 45}, {163, 78, 154, 45}, {3, 133, 154, 45}, {163, 133, 154, 45}};
 
-// The places on the picture of the GameCube controller, and the list of controllers above it.
+// The controllers, in the list's order.
+enum Controller
+{
+  GAMECUBE_CONTROLLER,
+  REMOTE_UPRIGHT,
+  REMOTE_SIDEWAYS,
+  REMOTE_NUNCHUK,  // can only be used so far, not changed
+  NUM_CONTROLLERS,
+};
+constexpr const char* CONTROLLER_NAMES[NUM_CONTROLLERS] = {
+    "GameCube Controller", "Wiimote (Upright)", "Wiimote (Sideways)", "Wiimote + Nunchuk"};
+
+// The places on the picture of a controller, and the list of controllers above it.
 enum class SpotKind
 {
   Button,  // one of the buttons that can be moved
@@ -64,40 +77,111 @@ enum class SpotKind
   Stick,
   CStick,
   Start,
-  Dropdown,
+  Remote,    // anything on the Wii Remote
+  Use,       // the button that gives the controller to the running game
+  Dropdown,  // always the last one
 };
 struct Spot
 {
   SpotKind kind;
-  int button;  // in Settings::GCControls, for SpotKind::Button
+  int button;  // in Settings::GCControls, or a Settings::RemoteInput
   int x;
   int y;
   int radius;
   const char* label;
   const char* name;
+  // For what isn't on the picture, but in a box of its own around (x, y).
+  int width = 0;
+  int height = 0;
+
+  constexpr UI::Rect Box() const { return {x - width / 2, y - height / 2, width, height}; }
 };
-constexpr Spot SPOTS[] = {
+constexpr Spot GAMECUBE_SPOTS[] = {
     {SpotKind::Button, 0, 164, 103, 12, "A", "A Button"},
     {SpotKind::Button, 1, 145, 112, 9, "B", "B Button"},
     {SpotKind::Button, 2, 183, 99, 10, "X", "X Button"},
     {SpotKind::Button, 3, 158, 86, 10, "Y", "Y Button"},
     {SpotKind::Button, 4, 53, 75, 9, "L", "L Trigger"},
     {SpotKind::Button, 5, 173, 74, 9, "R", "R Trigger"},
-    {SpotKind::Button, 6, 106, 194, 0, "Z", "Z Button"},  // not on the picture
+    {SpotKind::Button, 6, 106, 195, 0, "Z", "Z Button", 44, 16},
     {SpotKind::DPad, 0, 84, 140, 14, "+", "D-Pad"},
     {SpotKind::Stick, 0, 60, 103, 17, "LS", "Control Stick"},
     {SpotKind::CStick, 0, 139, 141, 15, "C", "C-Stick"},
     {SpotKind::Start, 0, 113, 105, 7, "S", "Start"},
-    {SpotKind::Dropdown, 0, 83, 33, 0, "", "GameCube Controller"},
 };
-constexpr int NUM_SPOTS = static_cast<int>(std::size(SPOTS));
-constexpr int DROPDOWN_SPOT = NUM_SPOTS - 1;
+// The centers of the picture of the Wii Remote.
+constexpr int UPRIGHT_X = 128;
+constexpr int UPRIGHT_Y = 130;
+constexpr int SIDEWAYS_X = 106;
+constexpr int SIDEWAYS_Y = 96;
+constexpr Spot UPRIGHT_SPOTS[] = {
+    {SpotKind::Remote, Settings::REMOTE_A, 100, 101, 6, "A", "A Button"},
+    {SpotKind::Remote, Settings::REMOTE_B, 187, 72, 0, "B", "B Button", 24, 32},
+    {SpotKind::Remote, Settings::REMOTE_ONE, 97, 149, 6, "1", "1 Button"},
+    {SpotKind::Remote, Settings::REMOTE_TWO, 96, 161, 6, "2", "2 Button"},
+    {SpotKind::Remote, Settings::REMOTE_MINUS, 93, 122, 5, "-", "Minus"},
+    {SpotKind::Remote, Settings::REMOTE_PLUS, 105, 114, 5, "+", "Plus"},
+    {SpotKind::Remote, Settings::REMOTE_HOME, 99, 118, 5, "H", "Home"},
+    {SpotKind::Remote, Settings::REMOTE_DPAD, 101, 87, 9, "+", "D-Pad"},
+    {SpotKind::Remote, Settings::REMOTE_SHAKE_UPRIGHT, 45, 76, 0, "", "Shake\nUpright", 66, 34},
+    {SpotKind::Remote, Settings::REMOTE_SHAKE_SIDEWAYS, 45, 122, 0, "", "Shake\nSideways", 66, 34},
+    {SpotKind::Remote, Settings::REMOTE_SWING, 45, 168, 0, "", "Swing", 66, 34},
+};
+constexpr Spot SIDEWAYS_SPOTS[] = {
+    {SpotKind::Remote, Settings::REMOTE_A, 77, 124, 6, "A", "A Button"},
+    {SpotKind::Remote, Settings::REMOTE_B, 178, 160, 0, "B", "B Button", 36, 20},
+    {SpotKind::Remote, Settings::REMOTE_ONE, 125, 127, 6, "1", "1 Button"},
+    {SpotKind::Remote, Settings::REMOTE_TWO, 137, 128, 6, "2", "2 Button"},
+    {SpotKind::Remote, Settings::REMOTE_MINUS, 98, 131, 5, "-", "Minus"},
+    {SpotKind::Remote, Settings::REMOTE_PLUS, 90, 119, 5, "+", "Plus"},
+    {SpotKind::Remote, Settings::REMOTE_HOME, 94, 125, 5, "H", "Home"},
+    {SpotKind::Remote, Settings::REMOTE_DPAD, 63, 123, 9, "+", "D-Pad"},
+    {SpotKind::Remote, Settings::REMOTE_SHAKE_UPRIGHT, 42, 192, 0, "", "Shake\nUpright", 62, 34},
+    {SpotKind::Remote, Settings::REMOTE_SHAKE_SIDEWAYS, 106, 192, 0, "", "Shake\nSideways", 62, 34},
+    {SpotKind::Remote, Settings::REMOTE_SWING, 170, 192, 0, "", "Swing", 62, 34},
+};
+constexpr Spot USE_SPOT{SpotKind::Use, 0, 261, 189, 0, "", "", 94, 40};
+constexpr Spot DROPDOWN_SPOT{SpotKind::Dropdown, 0, 83, 33, 0, "", ""};
 constexpr UI::Rect DROPDOWN{8, 24, 178, 19};
-constexpr UI::Rect DROPDOWN_LIST{8, 45, 178, 26};
+constexpr int DROPDOWN_LIST_Y = 45;
+constexpr int DROPDOWN_ROW_H = 24;
+constexpr UI::Rect DROPDOWN_LIST{8, DROPDOWN_LIST_Y, 178, NUM_CONTROLLERS * DROPDOWN_ROW_H + 4};
 constexpr UI::Rect CONTROLLER_CARD{8, 46, 196, 167};
-constexpr UI::Rect Z_BOX{84, 187, 44, 16};
 constexpr UI::Rect VALUE_CARD{210, 46, 102, 167};
-constexpr UI::Rect VALUE_BOX{229, 176, 64, 22};
+
+std::vector<Spot> GetSpots(int controller, bool can_use)
+{
+  std::vector<Spot> spots;
+  if (controller == GAMECUBE_CONTROLLER)
+    spots.assign(std::begin(GAMECUBE_SPOTS), std::end(GAMECUBE_SPOTS));
+  else if (controller == REMOTE_UPRIGHT)
+    spots.assign(std::begin(UPRIGHT_SPOTS), std::end(UPRIGHT_SPOTS));
+  else if (controller == REMOTE_SIDEWAYS)
+    spots.assign(std::begin(SIDEWAYS_SPOTS), std::end(SIDEWAYS_SPOTS));
+  if (can_use)
+    spots.push_back(USE_SPOT);
+  spots.push_back(DROPDOWN_SPOT);
+  return spots;
+}
+
+// The remote's value is higher up, to leave room for the button under it.
+constexpr UI::Rect GetValueBox(int controller)
+{
+  return {229, controller == GAMECUBE_CONTROLLER ? 176 : 139, 64, 22};
+}
+
+bool IsChangeable(SpotKind kind)
+{
+  return kind == SpotKind::Button || kind == SpotKind::DPad || kind == SpotKind::Stick ||
+         kind == SpotKind::Remote;
+}
+
+// What X clears.
+bool IsClearable(const Spot& spot)
+{
+  return spot.kind == SpotKind::Button ||
+         (spot.kind == SpotKind::Remote && spot.button != Settings::REMOTE_DPAD);
+}
 
 // A finger that moves further than this is scrolling, not tapping.
 constexpr int DRAG_DISTANCE = 8;
@@ -278,6 +362,14 @@ void MenuView::ShowPage(int page)
   m_dropdown = false;
   m_spot = 0;
   m_page = page;
+  if (page == PAGE_CONTROLS && m_in_game)
+  {
+    using Wii = Settings::WiiController;
+    m_controller = !m_game_info.wii                ? GAMECUBE_CONTROLLER :
+                   m_wii_controller == Wii::Upright  ? REMOTE_UPRIGHT :
+                   m_wii_controller == Wii::Sideways ? REMOTE_SIDEWAYS :
+                                                       REMOTE_NUNCHUK;
+  }
   m_popup = -1;
   m_row = 0;
   m_first_row = 0;
@@ -624,15 +716,54 @@ MenuView::Action MenuView::Update(const Input& input)
   return Action::None;
 }
 
+int MenuView::Layout() const
+{
+  return m_controller == REMOTE_UPRIGHT ? 0 : m_controller == REMOTE_SIDEWAYS ? 1 : -1;
+}
+
+// GameCube controller 1 is always there, so only the Wii's can be chosen.
+bool MenuView::CanUseController() const
+{
+  return m_in_game && m_game_info.wii && m_controller != GAMECUBE_CONTROLLER;
+}
+
+static Settings::WiiController GetWiiController(int controller)
+{
+  return controller == REMOTE_UPRIGHT  ? Settings::WiiController::Upright :
+         controller == REMOTE_SIDEWAYS ? Settings::WiiController::Sideways :
+                                         Settings::WiiController::Nunchuk;
+}
+
+MenuView::Action MenuView::UseController()
+{
+  m_dirty = true;
+  const Settings::WiiController controller = GetWiiController(m_controller);
+  if (controller == m_wii_controller)
+    return Action::None;
+  m_wii_controller = controller;
+  return Action::UseController;
+}
+
+void MenuView::ShowController(int controller)
+{
+  m_controller = controller;
+  m_dropdown = false;
+  // On the button that uses it, or else the list.
+  m_spot = static_cast<int>(GetSpots(m_controller, CanUseController()).size()) -
+           (CanUseController() ? 2 : 1);
+  m_dirty = true;
+}
+
 // To the nearest place in that direction.
 void MenuView::MoveSpot(int dx, int dy)
 {
+  const std::vector<Spot> spots = GetSpots(m_controller, CanUseController());
   int best = m_spot;
   int best_score = 1 << 30;
-  for (int i = 0; i < NUM_SPOTS; ++i)
+  for (int i = 0; i < static_cast<int>(spots.size()); ++i)
   {
-    const int x = SPOTS[i].x - SPOTS[m_spot].x;
-    const int y = SPOTS[i].y - SPOTS[m_spot].y;
+    const int x = spots[i].x - spots[m_spot].x;
+    const int y = spots[i].y - spots[m_spot].y;
     const int along = x * dx + y * dy;
     const int aside = std::abs(x * dy) + std::abs(y * dx);
     if (along <= 0 || aside > 3 * along)
@@ -650,17 +781,23 @@ void MenuView::MoveSpot(int dx, int dy)
 
 void MenuView::StepControl(int delta)
 {
-  const Spot& spot = SPOTS[m_spot];
-  if (spot.kind == SpotKind::Button)
+  const Spot spot = GetSpots(m_controller, CanUseController())[m_spot];
+  if (spot.kind == SpotKind::Remote)
   {
-    int& choice = m_controls.buttons[spot.button];
+    int& choice = m_controls.remotes[Layout()][spot.button];
+    const int count = Settings::NumRemoteChoices(spot.button);
+    choice = (choice + delta + count) % count;
+  }
+  else if (spot.kind == SpotKind::Button)
+  {
+    int& choice = m_controls.gamecube.buttons[spot.button];
     // -1 is a mapping of the user's own, which the first step leaves.
     choice = choice < 0 ? 0 : (choice + delta + Settings::NUM_PAD_CHOICES) %
                                   Settings::NUM_PAD_CHOICES;
   }
   else
   {
-    m_controls.swapped = !m_controls.swapped;
+    m_controls.gamecube.swapped = !m_controls.gamecube.swapped;
   }
   m_dirty = true;
 }
@@ -679,28 +816,40 @@ MenuView::Action MenuView::FinishEdit(bool keep)
 
 MenuView::Action MenuView::UpdateControls(const Input& input)
 {
-  const SpotKind kind = SPOTS[m_spot].kind;
   if (m_dropdown)
   {
-    // There's only the one controller so far.
-    if (input.accept || input.back)
+    const int row = std::clamp(m_dropdown_row + (input.down ? 1 : 0) - (input.up ? 1 : 0), 0,
+                               NUM_CONTROLLERS - 1);
+    if (row != m_dropdown_row)
+      m_dirty = true;
+    m_dropdown_row = row;
+    if (input.accept)
+    {
+      ShowController(m_dropdown_row);
+    }
+    else if (input.back)
     {
       m_dropdown = false;
       m_dirty = true;
     }
     return Action::None;
   }
+
+  const std::vector<Spot> spots = GetSpots(m_controller, CanUseController());
+  const auto clear = [this](const Spot& spot) {
+    int& choice = spot.kind == SpotKind::Remote ? m_controls.remotes[Layout()][spot.button] :
+                                                  m_controls.gamecube.buttons[spot.button];
+    choice = 0;
+    m_dirty = true;
+  };
   if (m_editing)
   {
     if (input.pan_left)
       StepControl(-1);
     if (input.pan_right)
       StepControl(1);
-    if (input.rescan && kind == SpotKind::Button)
-    {
-      m_controls.buttons[SPOTS[m_spot].button] = 0;
-      m_dirty = true;
-    }
+    if (input.rescan && IsClearable(spots[m_spot]))
+      clear(spots[m_spot]);
     if (input.accept)
       return FinishEdit(true);
     if (input.back)
@@ -718,29 +867,33 @@ MenuView::Action MenuView::UpdateControls(const Input& input)
     MoveSpot(-1, 0);
   if (input.pan_right)
     MoveSpot(1, 0);
+  const Settings::Controls before = m_controls;
   if (input.reset)
   {
-    const Settings::GCControls before = m_controls;
-    m_controls = Settings::GCControls{};
+    if (m_controller == GAMECUBE_CONTROLLER)
+      m_controls.gamecube = {};
+    else if (Layout() >= 0)
+      m_controls.remotes[Layout()] = Settings::DEFAULT_REMOTE_CONTROLS[Layout()];
     m_dirty = true;
     return before == m_controls ? Action::None : Action::ChangeControls;
   }
-  if (input.rescan && SPOTS[m_spot].kind == SpotKind::Button)
+  if (input.rescan && IsClearable(spots[m_spot]))
   {
-    int& choice = m_controls.buttons[SPOTS[m_spot].button];
-    if (choice == 0)
-      return Action::None;
-    choice = 0;
-    m_dirty = true;
-    return Action::ChangeControls;
+    clear(spots[m_spot]);
+    return before == m_controls ? Action::None : Action::ChangeControls;
   }
   if (input.accept)
   {
-    const SpotKind now = SPOTS[m_spot].kind;
+    const SpotKind kind = spots[m_spot].kind;
     m_dirty = true;
-    if (now == SpotKind::Dropdown)
+    if (kind == SpotKind::Use)
+      return UseController();
+    if (kind == SpotKind::Dropdown)
+    {
       m_dropdown = true;
-    else if (now != SpotKind::CStick && now != SpotKind::Start)
+      m_dropdown_row = m_controller;
+    }
+    else if (IsChangeable(kind))
     {
       m_controls_before = m_controls;
       m_editing = true;
@@ -755,22 +908,25 @@ MenuView::Action MenuView::TapControls(int x, int y)
   m_dirty = true;
   if (m_dropdown)
   {
+    const int row = (y - DROPDOWN_LIST_Y - 2) / DROPDOWN_ROW_H;
+    if (DROPDOWN_LIST.Contains(x, y) && row >= 0 && row < NUM_CONTROLLERS)
+      ShowController(row);
     m_dropdown = false;
     return Action::None;
   }
   if (y >= FOOTER.y)
     return m_editing ? FinishEdit(false) : Back();
 
-  const SpotKind kind = SPOTS[m_spot].kind;
-  const bool changeable =
-      kind == SpotKind::Button || kind == SpotKind::DPad || kind == SpotKind::Stick;
-  if (changeable && VALUE_CARD.Contains(x, y) && y >= VALUE_BOX.y - 6)
+  const std::vector<Spot> spots = GetSpots(m_controller, CanUseController());
+  const UI::Rect value_box = GetValueBox(m_controller);
+  if (IsChangeable(spots[m_spot].kind) && VALUE_CARD.Contains(x, y) && y >= value_box.y - 6 &&
+      (y < value_box.Bottom() + 6 || m_controller == GAMECUBE_CONTROLLER))
   {
     if (!m_editing)
       m_controls_before = m_controls;
-    if (x < VALUE_BOX.x + 8 || x >= VALUE_BOX.Right() - 8)
+    if (x < value_box.x + 8 || x >= value_box.Right() - 8)
     {
-      StepControl(x < VALUE_BOX.CenterX() ? -1 : 1);
+      StepControl(x < value_box.CenterX() ? -1 : 1);
       return m_editing ? Action::None : FinishEdit(true);
     }
     if (m_editing)
@@ -779,45 +935,220 @@ MenuView::Action MenuView::TapControls(int x, int y)
     return Action::None;
   }
 
+  // The Wii Remote's buttons are so close to each other that a finger touches several.
+  constexpr int MARGIN = 4;
   int hit = -1;
-  for (int i = 0; i < NUM_SPOTS; ++i)
+  int hit_distance = 1 << 30;
+  for (int i = 0; i < static_cast<int>(spots.size()); ++i)
   {
-    const Spot& spot = SPOTS[i];
+    const Spot& spot = spots[i];
     const int dx = x - spot.x;
     const int dy = y - spot.y;
-    if (spot.radius > 0 && dx * dx + dy * dy <= (spot.radius + 2) * (spot.radius + 2))
+    const int distance = dx * dx + dy * dy;
+    if (spot.radius > 0 ? distance <= (spot.radius + MARGIN) * (spot.radius + MARGIN) &&
+                              distance < hit_distance :
+                          (spot.kind == SpotKind::Dropdown ? DROPDOWN : spot.Box()).Contains(x, y))
+    {
       hit = i;
-    if (spot.kind == SpotKind::Dropdown && DROPDOWN.Contains(x, y))
-      hit = i;
-    if (spot.kind == SpotKind::Button && spot.radius == 0 && Z_BOX.Contains(x, y))
-      hit = i;
+      hit_distance = distance;
+    }
   }
   if (hit < 0)
     return Action::None;
 
-  Action action = Action::None;
-  if (hit != m_spot)
+  const SpotKind kind = spots[hit].kind;
+  if (m_editing)
   {
-    if (m_editing)
-      action = FinishEdit(true);
+    // The next tap on the button leaves it again.
+    const Action action = FinishEdit(true);
     m_spot = hit;
+    return action;
   }
-  else if (m_editing)
-  {
-    return FinishEdit(true);
-  }
-  else if (SPOTS[hit].kind == SpotKind::Dropdown)
+  const bool again = hit == m_spot;
+  m_spot = hit;
+  if (kind == SpotKind::Use)
+    return UseController();
+  if (kind == SpotKind::Dropdown)
   {
     m_dropdown = true;
+    m_dropdown_row = m_controller;
   }
-  else if (SPOTS[hit].kind != SpotKind::CStick && SPOTS[hit].kind != SpotKind::Start)
+  else if (again && IsChangeable(kind))
   {
     m_controls_before = m_controls;
     m_editing = true;
   }
-  if (SPOTS[hit].kind == SpotKind::Dropdown)
-    m_dropdown = true;
-  return action;
+  return Action::None;
+}
+
+// The Wii Remote, with what isn't on the picture in boxes next to it.
+void MenuView::DrawRemote(UI::Canvas& canvas)
+{
+  if (m_controller == REMOTE_SIDEWAYS)
+    UI::DrawArtSideways(canvas, UI::Art::WiiRemote, SIDEWAYS_X, SIDEWAYS_Y);
+  else
+    UI::DrawArt(canvas, UI::Art::WiiRemote, UPRIGHT_X, UPRIGHT_Y);
+  for (const Spot& spot : GetSpots(m_controller, false))
+  {
+    if (spot.kind != SpotKind::Remote || spot.width == 0)
+      continue;
+    const UI::Rect box = spot.Box();
+    if (spot.button == Settings::REMOTE_B)
+    {
+      // The trigger, on the back.
+      canvas.FillRoundedRect(box, 5, {240, 242, 246});
+      canvas.DrawTextIn(box, spot.label, UI::Font::Strong, {0, 0, 0}, UI::Align::Center);
+      continue;
+    }
+    canvas.FillRoundedRect(box, 6, NIGHT);
+    const std::string_view name = spot.name;
+    const size_t end = name.find('\n');
+    if (end == std::string_view::npos)
+    {
+      canvas.DrawTextIn(box, name, UI::Font::Body, WHITE_TEXT, UI::Align::Center);
+      continue;
+    }
+    canvas.DrawTextIn({box.x, box.y + 2, box.width, 15}, name.substr(0, end), UI::Font::Body,
+                      WHITE_TEXT, UI::Align::Center);
+    canvas.DrawTextIn({box.x, box.y + 17, box.width, 15}, name.substr(end + 1), UI::Font::Body,
+                      WHITE_TEXT, UI::Align::Center);
+  }
+}
+
+// The card on the right: the chosen button, and what it has on the 3DS.
+void MenuView::DrawValue(UI::Canvas& canvas)
+{
+  using UI::Align;
+  using UI::Font;
+
+  const Spot spot = GetSpots(m_controller, CanUseController())[m_spot];
+  canvas.FillRoundedRect(VALUE_CARD, 8, NAVY);
+  if (CanUseController())
+  {
+    const UI::Rect box = USE_SPOT.Box();
+    const bool is_used = m_wii_controller == GetWiiController(m_controller);
+    canvas.FillRoundedRect(box, 6, is_used ? PLAY : NIGHT);
+    if (spot.kind == SpotKind::Use)
+      canvas.DrawRoundedFrame(box, 6, 2, CYAN);
+    canvas.DrawTextIn({box.x, box.y + 4, box.width, 16}, is_used ? "Used in" : "Use Controller",
+                      is_used ? Font::Strong : Font::Body, WHITE_TEXT, Align::Center);
+    canvas.DrawTextIn({box.x, box.y + 20, box.width, 16}, is_used ? "this Game" : "in Game",
+                      is_used ? Font::Strong : Font::Body, WHITE_TEXT, Align::Center);
+  }
+
+  const UI::Rect text_area{VALUE_CARD.x + 6, 60, VALUE_CARD.width - 12, 100};
+  if (m_controller == REMOTE_NUNCHUK)
+  {
+    canvas.DrawParagraph(text_area, "The buttons can't be changed yet", Font::Body, SOFT_TEXT,
+                         Align::Center);
+    return;
+  }
+  if (spot.kind == SpotKind::Dropdown || spot.kind == SpotKind::Use)
+  {
+    canvas.DrawParagraph(text_area,
+                         spot.kind == SpotKind::Dropdown ? "Choose a controller" :
+                         m_wii_controller == GetWiiController(m_controller) ?
+                                                           "The game has this controller" :
+                                                           "Press A to use it in this game",
+                         Font::Body, SOFT_TEXT, Align::Center);
+    return;
+  }
+
+  const bool is_remote = spot.kind == SpotKind::Remote;
+  const int middle = VALUE_CARD.CenterX();
+  canvas.DrawTextIn({VALUE_CARD.x, is_remote ? 47 : 49, VALUE_CARD.width, 18},
+                    is_remote ? "Wii:" : "GC:", Font::Title, SOFT_TEXT, Align::Center);
+  const std::string_view label = spot.label;
+  const int radius = is_remote ? 11 : 14;
+  const int circle_y = is_remote ? 78 : 85;
+  const UI::Color circle = is_remote    ? NAVY_BRIGHT :
+                           label == "A" ? UI::Color{68, 212, 210} :
+                           label == "B" ? UI::Color{210, 30, 50} :
+                           label == "C" ? UI::Color{240, 180, 20} :
+                                          NAVY_BRIGHT;
+  canvas.FillCircle(middle, circle_y, radius, circle);
+  canvas.DrawTextIn({middle - radius, circle_y - radius, 2 * radius + 1, 2 * radius + 1}, label,
+                    Font::Strong, WHITE_TEXT, Align::Center);
+  if (label.empty())
+  {
+    // Small arrows for the movements.
+    const bool upright = spot.button != Settings::REMOTE_SHAKE_SIDEWAYS;
+    const bool sideways = spot.button != Settings::REMOTE_SHAKE_UPRIGHT;
+    for (int i = 0; i < 4; ++i)
+    {
+      if (upright)
+      {
+        canvas.FillRect({middle - i, circle_y - 8 + i, 2 * i + 1, 1}, WHITE_TEXT);
+        canvas.FillRect({middle - i, circle_y + 8 - i, 2 * i + 1, 1}, WHITE_TEXT);
+      }
+      if (sideways)
+      {
+        canvas.FillRect({middle - 8 + i, circle_y - i, 1, 2 * i + 1}, WHITE_TEXT);
+        canvas.FillRect({middle + 8 - i, circle_y - i, 1, 2 * i + 1}, WHITE_TEXT);
+      }
+    }
+  }
+  std::string name = spot.name;
+  std::ranges::replace(name, '\n', ' ');
+  const int room = VALUE_CARD.width - 4;
+  const Font name_font = UI::GetTextWidth(name, Font::Title) < room  ? Font::Title :
+                         UI::GetTextWidth(name, Font::Strong) < room ? Font::Strong :
+                                                                       Font::Body;
+  canvas.DrawTextIn({VALUE_CARD.x, is_remote ? 91 : 103, VALUE_CARD.width, is_remote ? 20 : 22},
+                    name, name_font, WHITE_TEXT, Align::Center);
+  canvas.FillRect({VALUE_CARD.x + 8, is_remote ? 114 : 130, VALUE_CARD.width - 16, 2}, NIGHT);
+  canvas.DrawTextIn({VALUE_CARD.x, is_remote ? 118 : 140, VALUE_CARD.width, is_remote ? 18 : 20},
+                    "3DS:", Font::Title, SOFT_TEXT, Align::Center);
+
+  std::string value;
+  if (is_remote)
+  {
+    const int choice = m_controls.remotes[Layout()][spot.button];
+    value = spot.button == Settings::REMOTE_DPAD ? Settings::REMOTE_DPAD_NAMES[choice] :
+                                                   Settings::REMOTE_CHOICE_NAMES[choice];
+  }
+  else if (spot.kind == SpotKind::Button)
+  {
+    const int choice = m_controls.gamecube.buttons[spot.button];
+    value = choice < 0 ? "Custom" : Settings::PAD_CHOICE_NAMES[choice];
+  }
+  else if (spot.kind == SpotKind::DPad)
+  {
+    value = m_controls.gamecube.swapped ? "Circle Pad" : "D-Pad";
+  }
+  else if (spot.kind == SpotKind::Stick)
+  {
+    value = m_controls.gamecube.swapped ? "D-Pad" : "Circle Pad";
+  }
+  else
+  {
+    value = spot.kind == SpotKind::CStick ? "C-Stick" : "START";
+  }
+  const UI::Rect value_box = GetValueBox(m_controller);
+  canvas.FillRoundedRect(value_box, 5, NIGHT);
+  if (m_editing)
+    canvas.DrawRoundedFrame(value_box, 5, 2, EDITED);
+  canvas.DrawTextIn(value_box, value,
+                    UI::GetTextWidth(value, Font::Strong) < value_box.width - 4 ? Font::Strong :
+                                                                                  Font::Body,
+                    WHITE_TEXT, Align::Center);
+  if (!IsChangeable(spot.kind))
+  {
+    canvas.DrawTextIn({VALUE_CARD.x, 199, VALUE_CARD.width, 13}, "Can't be changed", Font::Small,
+                      SOFT_TEXT, Align::Center);
+    return;
+  }
+  const auto draw_arrow = [&](int tip_x, int direction) {
+    const int center_y = value_box.CenterY();
+    for (int i = 0; i < 9; ++i)
+    {
+      const float half = i * 0.9f;
+      canvas.FillColumn(tip_x - direction * i, center_y - half,
+                        center_y + static_cast<int>(half + 0.5f) + 1, CYAN);
+    }
+  };
+  draw_arrow(value_box.x - 14, -1);
+  draw_arrow(value_box.Right() + 13, 1);
 }
 
 void MenuView::DrawControls(UI::Canvas& canvas)
@@ -829,114 +1160,67 @@ void MenuView::DrawControls(UI::Canvas& canvas)
   canvas.FillRect(HEADER, NAVY);
   canvas.DrawTextIn(HEADER.Shrink(8, 0), "Controls", Font::Strong, WHITE_TEXT);
 
-  const auto triangle = [&canvas](int tip_x, int center_y, int direction) {
-    for (int i = 0; i < 9; ++i)
-    {
-      const float half = i * 0.9f;
-      canvas.FillColumn(tip_x - direction * i, center_y - half,
-                        center_y + static_cast<int>(half + 0.5f) + 1, CYAN);
-    }
-  };
-
-  const Spot& spot = SPOTS[m_spot];
+  const Spot spot = GetSpots(m_controller, CanUseController())[m_spot];
   canvas.FillRoundedRect(DROPDOWN, 6, NAVY);
   if (spot.kind == SpotKind::Dropdown)
     canvas.DrawRoundedFrame(DROPDOWN, 6, 2, CYAN);
-  canvas.DrawTextIn(DROPDOWN.Shrink(6, 0), "GameCube Controller", Font::Strong, WHITE_TEXT);
+  canvas.DrawTextIn(DROPDOWN.Shrink(6, 0), CONTROLLER_NAMES[m_controller], Font::Strong,
+                    WHITE_TEXT);
   for (int y = 0; y < 7; ++y)
   {
     canvas.FillRect({DROPDOWN.Right() - 17 + y, DROPDOWN.CenterY() - 3 + y, 13 - 2 * y, 1}, CYAN);
   }
 
   canvas.FillRoundedRect(CONTROLLER_CARD, 8, NAVY);
-  UI::DrawArt(canvas, UI::Art::GameCubeController, 106, 127);
-  canvas.FillRoundedRect(Z_BOX, 4, NAVY_BRIGHT);
-  canvas.DrawRoundedFrame(Z_BOX, 4, 1, WHITE_TEXT);
-  canvas.DrawTextIn(Z_BOX, "Z", Font::Strong, WHITE_TEXT, Align::Center);
-  const UI::Color mark = m_editing ? UI::Color{255, 220, 40} : CYAN;
-  if (spot.radius > 0)
+  if (m_controller == GAMECUBE_CONTROLLER)
   {
-    const int r = spot.radius;
-    canvas.DrawRoundedFrame({spot.x - r, spot.y - r, 2 * r + 1, 2 * r + 1}, r, 3, mark);
-  }
-  else if (spot.kind == SpotKind::Button)
-  {
-    canvas.DrawRoundedFrame(Z_BOX.Shrink(-2, -2), 6, 2, mark);
-  }
-
-  canvas.FillRoundedRect(VALUE_CARD, 8, NAVY);
-  const int middle = VALUE_CARD.CenterX();
-  if (spot.kind != SpotKind::Dropdown)
-  {
-    canvas.DrawTextIn({VALUE_CARD.x, 49, VALUE_CARD.width, 18}, "GC:", Font::Title, SOFT_TEXT,
-                      Align::Center);
-    const std::string_view label = spot.label;
-    const UI::Color circle = label == "A" ? UI::Color{68, 212, 210} :
-                             label == "B" ? UI::Color{210, 30, 50} :
-                             label == "C" ? UI::Color{240, 180, 20} :
-                                            NAVY_BRIGHT;
-    canvas.FillCircle(middle, 85, 14, circle);
-    canvas.DrawTextIn({middle - 14, 71, 29, 29}, spot.label, Font::Strong, WHITE_TEXT,
-                      Align::Center);
-    canvas.DrawTextIn({VALUE_CARD.x, 103, VALUE_CARD.width, 22}, spot.name,
-                      UI::GetTextWidth(spot.name, Font::Title) < VALUE_CARD.width - 4 ?
-                          Font::Title :
-                          Font::Strong,
-                      WHITE_TEXT, Align::Center);
-    canvas.FillRect({VALUE_CARD.x + 8, 130, VALUE_CARD.width - 16, 2}, NIGHT);
-    canvas.DrawTextIn({VALUE_CARD.x, 140, VALUE_CARD.width, 20}, "3DS:", Font::Title, SOFT_TEXT,
-                      Align::Center);
-
-    std::string value;
-    const bool fixed = spot.kind == SpotKind::CStick || spot.kind == SpotKind::Start;
-    if (spot.kind == SpotKind::Button)
-    {
-      const int choice = m_controls.buttons[spot.button];
-      value = choice < 0 ? "Custom" : Settings::PAD_CHOICE_NAMES[choice];
-    }
-    else if (spot.kind == SpotKind::DPad)
-    {
-      value = m_controls.swapped ? "Circle Pad" : "D-Pad";
-    }
-    else if (spot.kind == SpotKind::Stick)
-    {
-      value = m_controls.swapped ? "D-Pad" : "Circle Pad";
-    }
-    else
-    {
-      value = spot.kind == SpotKind::CStick ? "C-Stick" : "START";
-    }
-    canvas.FillRoundedRect(VALUE_BOX, 5, NIGHT);
-    if (m_editing)
-      canvas.DrawRoundedFrame(VALUE_BOX, 5, 2, mark);
-    canvas.DrawTextIn(VALUE_BOX, value, Font::Strong, WHITE_TEXT, Align::Center);
-    if (fixed)
-    {
-      canvas.DrawTextIn({VALUE_CARD.x, 199, VALUE_CARD.width, 13}, "Can't be changed",
-                        Font::Small, SOFT_TEXT, Align::Center);
-    }
-    else
-    {
-      triangle(VALUE_BOX.x - 14, VALUE_BOX.CenterY(), -1);
-      triangle(VALUE_BOX.Right() + 13, VALUE_BOX.CenterY(), 1);
-    }
+    UI::DrawArt(canvas, UI::Art::GameCubeController, 106, 127);
+    const UI::Rect z_box = GAMECUBE_SPOTS[6].Box();
+    canvas.FillRoundedRect(z_box, 4, NAVY_BRIGHT);
+    canvas.DrawRoundedFrame(z_box, 4, 1, WHITE_TEXT);
+    canvas.DrawTextIn(z_box, "Z", Font::Strong, WHITE_TEXT, Align::Center);
   }
   else
   {
-    canvas.DrawParagraph(VALUE_CARD.Shrink(8, 60), "Choose a controller", Font::Body, SOFT_TEXT,
-                         Align::Center);
+    DrawRemote(canvas);
   }
+  const UI::Color mark = m_editing ? EDITED : CYAN;
+  if (spot.radius > 0)
+  {
+    // The light Wii Remote needs a thinner ring, as its buttons are small.
+    const bool is_remote = spot.kind == SpotKind::Remote;
+    const int r = spot.radius + (is_remote ? 1 : 0);
+    const UI::Rect ring{spot.x - r, spot.y - r, 2 * r + 1, 2 * r + 1};
+    if (is_remote)
+      canvas.DrawRoundedFrame(ring.Shrink(-1, -1), r + 1, 4, NIGHT);
+    canvas.DrawRoundedFrame(ring, r, is_remote ? 2 : 3, mark);
+  }
+  else if (IsChangeable(spot.kind))
+  {
+    canvas.DrawRoundedFrame(spot.Box().Shrink(-2, -2), 6, 2, mark);
+  }
+
+  DrawValue(canvas);
 
   canvas.FillRect(FOOTER, NAVY);
   canvas.DrawTextIn(FOOTER.Shrink(4, 0),
-                    m_editing ? "Left/Right: Change  A: Set  B: Cancel  X: Clear" :
-                                "A: Set   B: Back   X: Clear   Y: Reset",
+                    m_editing                    ? "Left/Right: Change  A: Set  B: Cancel  X: Clear" :
+                    m_dropdown                   ? "A: Choose   B: Close" :
+                    spot.kind == SpotKind::Use   ? "A: Use   B: Back" :
+                    m_controller == REMOTE_NUNCHUK ? "A: Choose   B: Back" :
+                                                   "A: Set   B: Back   X: Clear   Y: Reset",
                     Font::Body, WHITE_TEXT);
   if (m_dropdown)
   {
     canvas.FillRoundedRect(DROPDOWN_LIST, 6, NAVY_BRIGHT);
-    canvas.DrawRoundedFrame(DROPDOWN_LIST, 6, 2, CYAN);
-    canvas.DrawTextIn(DROPDOWN_LIST.Shrink(6, 0), "GameCube Controller", Font::Strong, WHITE_TEXT);
+    for (int i = 0; i < NUM_CONTROLLERS; ++i)
+    {
+      const UI::Rect row{DROPDOWN_LIST.x, DROPDOWN_LIST_Y + 2 + i * DROPDOWN_ROW_H,
+                         DROPDOWN_LIST.width, DROPDOWN_ROW_H};
+      if (i == m_dropdown_row)
+        canvas.DrawRoundedFrame(row, 6, 2, CYAN);
+      canvas.DrawTextIn(row.Shrink(8, 0), CONTROLLER_NAMES[i], Font::Strong, WHITE_TEXT);
+    }
   }
 }
 

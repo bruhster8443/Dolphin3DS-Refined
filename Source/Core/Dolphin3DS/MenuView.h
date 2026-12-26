@@ -102,6 +102,7 @@ public:
     CloseSettings,  // in a game: let it go on
     ToggleBoost,
     ChangeControls,  // Controls() has new values
+    UseController,   // in a Wii game: it gets WiiController()
   };
 
   void SetGames(std::vector<Game> games, std::string games_dir);
@@ -137,8 +138,11 @@ public:
     m_dirty = true;
   }
 
-  void SetControls(const Settings::GCControls& controls) { m_controls = controls; }
-  const Settings::GCControls& Controls() const { return m_controls; }
+  void SetControls(const Settings::Controls& controls) { m_controls = controls; }
+  const Settings::Controls& Controls() const { return m_controls; }
+  // What the running Wii game has.
+  void SetWiiController(Settings::WiiController controller) { m_wii_controller = controller; }
+  Settings::WiiController WiiController() const { return m_wii_controller; }
 
   // Call once per frame. NeedsRedraw() tells whether anything on the screen changed.
   Action Update(const Input& input);
@@ -160,12 +164,19 @@ private:
   Action MoveHome(const Input& input);
   Action EnterHomeItem();
   void DrawGameList(UI::Canvas& canvas);
+  // The remote's layout for the shown controller, or -1.
+  int Layout() const;
+  bool CanUseController() const;
+  Action UseController();
+  void ShowController(int controller);
   Action UpdateControls(const Input& input);
   Action TapControls(int x, int y);
   void MoveSpot(int dx, int dy);
   void StepControl(int delta);
   Action FinishEdit(bool keep);
   void DrawControls(UI::Canvas& canvas);
+  void DrawRemote(UI::Canvas& canvas);
+  void DrawValue(UI::Canvas& canvas);
   void DrawStatus(UI::Canvas& canvas);
   void DrawSettings(UI::Canvas& canvas);
   void DrawPopup(UI::Canvas& canvas);
@@ -192,8 +203,11 @@ private:
   int m_edited_setting = 0;
   int m_row = 0;
   int m_first_row = 0;  // first setting on the screen
-  Settings::GCControls m_controls;
-  Settings::GCControls m_controls_before;  // to undo the button being edited
+  Settings::Controls m_controls;
+  Settings::Controls m_controls_before;  // to undo the button being edited
+  Settings::WiiController m_wii_controller = Settings::WiiController::Nunchuk;
+  int m_controller = 0;                    // the shown one in the list of controllers
+  int m_dropdown_row = 0;
   int m_spot = 0;                          // the highlighted place on the controller
   bool m_editing = false;
   bool m_dropdown = false;  // the list of controllers is open

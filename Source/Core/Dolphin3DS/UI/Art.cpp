@@ -39,11 +39,27 @@ Image LoadArt(Art art)
   }
 }
 
-void DrawArt(Canvas& canvas, Art art, int center_x, int center_y)
+static void DrawCentered(Canvas& canvas, const Image& image, int center_x, int center_y)
 {
-  const Image image = LoadArt(art);
   canvas.DrawImage({center_x - image.width / 2, center_y - image.height / 2, image.width,
                     image.height},
                    0, image);
+}
+
+void DrawArt(Canvas& canvas, Art art, int center_x, int center_y)
+{
+  DrawCentered(canvas, LoadArt(art), center_x, center_y);
+}
+
+void DrawArtSideways(Canvas& canvas, Art art, int center_x, int center_y)
+{
+  const Image image = LoadArt(art);
+  Image turned{image.height, image.width, std::vector<u32>(image.pixels.size())};
+  for (int y = 0; y < turned.height; ++y)
+  {
+    for (int x = 0; x < turned.width; ++x)
+      turned.pixels[y * turned.width + x] = image.pixels[x * image.width + image.width - 1 - y];
+  }
+  DrawCentered(canvas, turned, center_x, center_y);
 }
 }  // namespace Dolphin3DS::UI

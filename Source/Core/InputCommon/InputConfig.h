@@ -8,13 +8,9 @@
 #include <utility>
 #include <vector>
 
+#include "Common/IniFile.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/DynamicInputTextureManager.h"
-
-namespace Common
-{
-class IniFile;
-}
 
 namespace ControllerEmu
 {
@@ -31,6 +27,12 @@ public:
 
   bool LoadConfig();
   void SaveConfig();
+
+  // For a frontend that changes a controller's settings without writing them into the file:
+  // LoadConfig() calls this with each controller's index and settings before it applies them. It
+  // can be on any thread.
+  using SettingsFilter = void (*)(int index, Common::IniFile::Section* settings);
+  void SetSettingsFilter(SettingsFilter filter) { m_settings_filter = filter; }
 
   template <typename T, typename... Args>
   void CreateController(Args&&... args)
@@ -59,6 +61,7 @@ public:
 
 private:
   Common::EventHook m_hotplug_event_hook;
+  SettingsFilter m_settings_filter = nullptr;
   std::vector<std::unique_ptr<ControllerEmu::EmulatedController>> m_controllers;
   const std::string m_ini_name;
   const std::string m_gui_name;

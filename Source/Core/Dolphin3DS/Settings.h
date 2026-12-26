@@ -134,9 +134,67 @@ struct GCControls
   bool swapped = false;  // the D-Pad moves the stick, and the Circle Pad is the D-Pad
   bool operator==(const GCControls&) const = default;
 };
-GCControls GetControls();
+
+// The Wii Remote alone. How it's held also decides which way its D-Pad and its movements go.
+constexpr int NUM_REMOTE_LAYOUTS = 2;  // upright (it points at the TV), sideways
+// Which controller a Wii game gets.
+enum class WiiController
+{
+  Nunchuk,  // Wii Remote and Nunchuk, as WiimoteNew.ini has them
+  Upright,
+  Sideways,
+};
+enum RemoteInput
+{
+  REMOTE_A,
+  REMOTE_B,
+  REMOTE_ONE,
+  REMOTE_TWO,
+  REMOTE_MINUS,
+  REMOTE_PLUS,
+  REMOTE_HOME,
+  REMOTE_SHAKE_UPRIGHT,
+  REMOTE_SHAKE_SIDEWAYS,
+  REMOTE_SWING,
+  REMOTE_DPAD,
+  NUM_REMOTE_INPUTS,
+};
+// One of REMOTE_CHOICE_NAMES, which begins with PAD_CHOICE_NAMES. The D-Pad has its own.
+constexpr const char* REMOTE_CHOICE_NAMES[] = {"None", "A",  "B",       "X",     "Y",       "L",
+                                               "R",    "ZL", "ZR",      "ZL / ZR", "START",
+                                               "C-Stick", "Circle Pad"};
+constexpr const char* REMOTE_DPAD_NAMES[] = {"D-Pad", "Circle Pad", "Both"};
+constexpr int NumRemoteChoices(int input)
+{
+  // The C-Stick can shake and swing it, and the Circle Pad only swing it.
+  return input == REMOTE_DPAD                                            ? 3 :
+         input == REMOTE_SWING                                           ? 13 :
+         input == REMOTE_SHAKE_UPRIGHT || input == REMOTE_SHAKE_SIDEWAYS ? 12 :
+                                                                           11;
+}
+using RemoteControls = std::array<int, NUM_REMOTE_INPUTS>;
+constexpr std::array<RemoteControls, NUM_REMOTE_LAYOUTS> DEFAULT_REMOTE_CONTROLS{{
+    {1, 2, 3, 4, 7, 10, 8, 5, 6, 11, 2},
+    // Like a gamepad: 1 and 2 are on Y and B.
+    {1, 3, 4, 2, 7, 10, 8, 5, 6, 11, 2},
+}};
+
+struct Controls
+{
+  GCControls gamecube;
+  std::array<RemoteControls, NUM_REMOTE_LAYOUTS> remotes = DEFAULT_REMOTE_CONTROLS;
+  bool operator==(const Controls&) const = default;
+};
+Controls GetControls();
 // Like the settings above, this needs Save().
-void SetControls(const GCControls& controls);
+void SetControls(const Controls& controls);
+
+// The controller that a Wii game had last. Also needs Save().
+WiiController GetWiiController(const std::string& game_id);
+void SetWiiController(const std::string& game_id, WiiController controller);
+// Dolphin gives the running game this controller the next time that it loads the controls
+// (Wiimote::LoadConfig()). WiimoteNew.ini stays as it is.
+void ApplyWiiController(WiiController controller);
 
 // Puts everything in the settings menu back and saves. The controls stay.
 void ResetToDefaults();

@@ -227,6 +227,7 @@ public:
         Settings::SetControls(view.Controls());
         Settings::Save();
         break;
+      case MenuView::Action::UseController:  // only in a game
       case MenuView::Action::ToggleBoost:
       case MenuView::Action::None:
         break;

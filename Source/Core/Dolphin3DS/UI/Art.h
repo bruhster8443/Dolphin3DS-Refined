@@ -15,8 +15,11 @@ enum class Art
   GameCube,
   Wii,
   GameCubeController,
+  WiiRemote,
 };
 
 Image LoadArt(Art art);
 void DrawArt(Canvas& canvas, Art art, int center_x, int center_y);
+// The top of the picture is on the left.
+void DrawArtSideways(Canvas& canvas, Art art, int center_x, int center_y);
 }  // namespace Dolphin3DS::UI

@@ -4,9 +4,11 @@
 #include "Dolphin3DS/Settings.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -26,6 +28,7 @@
 #include "Core/PowerPC/PowerPC.h"
 #include "Dolphin3DS/Present.h"
 #include "Dolphin3DS/Storage.h"
+#include "InputCommon/InputConfig.h"
 #include "VideoBackends/Software/CTRGPU.h"
 #include "VideoCommon/FrameSkip.h"
 
@@ -501,9 +504,104 @@ Config::Info<std::string> PadKey(const std::string& key)
 {
   return {{Config::System::GCPad, "GCPad1", key}, ""};
 }
-}  // namespace
 
-GCControls GetControls()
+// The Wii Remote's controls are in Dolphin.ini, as numbers: see RemoteInput and REMOTE_CHOICE_NAMES.
+Config::Info<std::string> RemoteKey(int layout)
+{
+  return {{Config::System::Main, "Dolphin3DS", layout == 0 ? "RemoteUpright" : "RemoteSideways"},
+          ""};
+}
+
+RemoteControls GetRemoteControls(int layout)
+{
+  RemoteControls controls;
+  std::istringstream text(Config::Get(RemoteKey(layout)));
+  for (int input = 0; input < NUM_REMOTE_INPUTS; ++input)
+  {
+    int& choice = controls[input];
+    if (!(text >> choice) || choice < 0 || choice >= NumRemoteChoices(input))
+      return DEFAULT_REMOTE_CONTROLS[layout];
+  }
+  return controls;
+}
+
+void SetRemoteControls(int layout, const RemoteControls& controls)
+{
+  std::string text;
+  for (const int choice : controls)
+    text += fmt::format("{}{}", text.empty() ? "" : " ", choice);
+  Config::SetBase(RemoteKey(layout), text);
+}
+
+constexpr int REMOTE_START = 10;
+constexpr int REMOTE_C_STICK = 11;
+static_assert(NUM_PAD_CHOICES == REMOTE_START);
+static_assert(std::size(REMOTE_CHOICE_NAMES) == NumRemoteChoices(REMOTE_SWING));
+static_assert(std::size(REMOTE_DPAD_NAMES) == NumRemoteChoices(REMOTE_DPAD));
+
+std::atomic<WiiController> s_wii_controller{WiiController::Nunchuk};
+
+// Turns the Wii Remote with the Nunchuk of WiimoteNew.ini into one without it. What's not in here,
+// such as the pointer, stays the same.
+void FilterRemoteSettings(int index, Common::IniFile::Section* settings)
+{
+  const WiiController controller = s_wii_controller.load();
+  if (index != 0 || controller == WiiController::Nunchuk)
+    return;
+  const bool is_sideways = controller == WiiController::Sideways;
+  const RemoteControls controls = GetRemoteControls(is_sideways ? 1 : 0);
+
+  const auto set = [settings](const std::string& key, const std::string& value) {
+    settings->Set(key, value);
+  };
+  const auto get_button = [](int choice) -> std::string {
+    if (choice < NUM_PAD_CHOICES)
+      return PAD_EXPRESSIONS[choice];
+    return choice == REMOTE_START ? "Start" : "";
+  };
+  set("Extension", "None");
+  // Without an accessory, as some games don't start with one that they don't know.
+  set("Extension/Attach MotionPlus", "False");
+  set("Options/Upright Wiimote", "False");
+  set("Options/Sideways Wiimote", is_sideways ? "True" : "False");
+
+  constexpr std::pair<const char*, RemoteInput> BUTTONS[] = {
+      {"A", REMOTE_A},         {"B", REMOTE_B},       {"1", REMOTE_ONE},    {"2", REMOTE_TWO},
+      {"-", REMOTE_MINUS},     {"+", REMOTE_PLUS},    {"Home", REMOTE_HOME}};
+  for (const auto& [name, input] : BUTTONS)
+    set(std::string("Buttons/") + name, get_button(controls[input]));
+
+  const auto get_shake = [&](RemoteInput input, const char* stick) {
+    return controls[input] == REMOTE_C_STICK ? stick : get_button(controls[input]);
+  };
+  set("Shake/X", get_shake(REMOTE_SHAKE_SIDEWAYS, "`C-Stick Left` | `C-Stick Right`"));
+  set("Shake/Y", "");
+  set("Shake/Z", get_shake(REMOTE_SHAKE_UPRIGHT, "`C-Stick Up` | `C-Stick Down`"));
+
+  // A stick swings it in its direction. With a button, it's always to the left.
+  const int swing = controls[REMOTE_SWING];
+  const int dpad = controls[REMOTE_DPAD];
+  for (const std::string direction : DIRECTIONS)
+  {
+    const std::string circle_pad = "`Circle Pad " + direction + '`';
+    const std::string dpad_button = "`D-Pad " + direction + '`';
+    set("Swing/" + direction, swing == REMOTE_C_STICK  ? "`C-Stick " + direction + '`' :
+                              swing > REMOTE_C_STICK   ? circle_pad :
+                              direction == "Left"      ? get_button(swing) :
+                                                         "");
+    set("D-Pad/" + direction, dpad == 0 ? dpad_button :
+                              dpad == 1 ? circle_pad :
+                                          dpad_button + " | " + circle_pad);
+  }
+}
+
+// The settings for each game are only written once they're changed.
+Config::Info<int> WiiControllerKey(const std::string& game_id)
+{
+  return {{Config::System::Main, "Dolphin3DS", "WiiController" + game_id}, 0};
+}
+
+GCControls GetGCControls()
 {
   GCControls controls;
   for (size_t i = 0; i < controls.buttons.size(); ++i)
@@ -520,9 +618,9 @@ GCControls GetControls()
   return controls;
 }
 
-void SetControls(const GCControls& controls)
+void SetGCControls(const GCControls& controls)
 {
-  const GCControls old = GetControls();
+  const GCControls old = GetGCControls();
   for (size_t i = 0; i < controls.buttons.size(); ++i)
   {
     const int choice = controls.buttons[i];
@@ -545,6 +643,42 @@ void SetControls(const GCControls& controls)
     Config::SetBase(PadKey(std::string("D-Pad/") + direction), dpad + direction + '`');
     Config::SetBase(PadKey(std::string("Main Stick/") + direction), stick + direction + '`');
   }
+}
+}  // namespace
+
+Controls GetControls()
+{
+  Controls controls;
+  controls.gamecube = GetGCControls();
+  for (int layout = 0; layout < NUM_REMOTE_LAYOUTS; ++layout)
+    controls.remotes[layout] = GetRemoteControls(layout);
+  return controls;
+}
+
+void SetControls(const Controls& controls)
+{
+  SetGCControls(controls.gamecube);
+  for (int layout = 0; layout < NUM_REMOTE_LAYOUTS; ++layout)
+  {
+    if (controls.remotes[layout] != GetRemoteControls(layout))
+      SetRemoteControls(layout, controls.remotes[layout]);
+  }
+}
+
+WiiController GetWiiController(const std::string& game_id)
+{
+  return static_cast<WiiController>(std::clamp(Config::Get(WiiControllerKey(game_id)), 0, 2));
+}
+
+void SetWiiController(const std::string& game_id, WiiController controller)
+{
+  Config::SetBase(WiiControllerKey(game_id), static_cast<int>(controller));
+}
+
+void ApplyWiiController(WiiController controller)
+{
+  s_wii_controller = controller;
+  Wiimote::GetConfig()->SetSettingsFilter(FilterRemoteSettings);
 }
 
 void ResetToDefaults()

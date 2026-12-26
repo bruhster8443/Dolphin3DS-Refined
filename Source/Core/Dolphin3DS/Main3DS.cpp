@@ -43,6 +43,7 @@
 #include "Core/HW/GCPad.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
+#include "Core/HW/Wiimote.h"
 #include "Core/PowerPC/CPUCoreBase.h"
 #include "Core/PowerPC/DrawCode/Skipper.h"
 #include "Core/PowerPC/JitArm11/JitArm11.h"
@@ -716,6 +717,9 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   info.game_id = entry.game_id;
   info.wii = wii_clock;
   view.EnterGame(std::move(info));
+  const auto wii_controller = Dolphin3DS::Settings::GetWiiController(entry.game_id);
+  Dolphin3DS::Settings::ApplyWiiController(wii_controller);
+  view.SetWiiController(wii_controller);
   std::optional<GameMonitor> monitor(std::in_place, system);
 
   Dolphin3DS::LogFile::Open();
@@ -815,7 +819,18 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
       Dolphin3DS::Settings::Save();
       // While the game still starts, it hasn't read the controls yet.
       if (Core::GetState(system) != Core::State::Starting)
+      {
         Pad::LoadConfig();
+        if (wii_clock)
+          Wiimote::LoadConfig();
+      }
+      break;
+    case Action::UseController:
+      Dolphin3DS::Settings::SetWiiController(entry.game_id, view.WiiController());
+      Dolphin3DS::Settings::Save();
+      Dolphin3DS::Settings::ApplyWiiController(view.WiiController());
+      if (Core::GetState(system) != Core::State::Starting)
+        Wiimote::LoadConfig();
       break;
     case Action::ToggleBoost:
       toggle_boost = true;

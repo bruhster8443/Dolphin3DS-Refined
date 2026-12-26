@@ -91,6 +91,8 @@ bool InputConfig::LoadConfig()
       {
         config = *inifile.GetOrCreateSection(controller->GetName());
       }
+      if (m_settings_filter)
+        m_settings_filter(n, &config);
       controller->LoadConfig(&config);
       controller->UpdateReferences(g_controller_interface);
 
