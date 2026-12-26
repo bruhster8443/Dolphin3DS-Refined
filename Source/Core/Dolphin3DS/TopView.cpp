@@ -112,7 +112,7 @@ void TopView::Draw(UI::Canvas& canvas)
   const bool gamecube = m_game.platform == "GC";
   if (gamecube || m_game.platform == "Wii" || m_game.platform == "WAD")
   {
-    DrawPicture(canvas, gamecube ? UI::Art::GameCube : UI::Art::Wii, CONSOLE_CARD.CenterX(),
+    UI::DrawArt(canvas, gamecube ? UI::Art::GameCube : UI::Art::Wii, CONSOLE_CARD.CenterX(),
                 CONSOLE_CARD.CenterY());
   }
   else
