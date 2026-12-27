@@ -408,6 +408,15 @@ void JitArm11::LogProfile()
       std::exchange(m_revived_blocks, 0), m_block_cache.GetBlockCount(),
       m_block_cache.GetKeptBlockCount(),
       (m_usual_code.GetSize() - m_usual_code.GetFreeSpace()) / 1024));
+  if (m_store.memory)
+  {
+    LogReport(fmt::format(
+        "{} of the blocks used again came back into the code region; now {} are outside of it, "
+        "with room for {} KiB",
+        std::exchange(m_restored_blocks, 0),
+        std::ranges::count_if(m_store.codes, [](const auto& code) { return code.block != nullptr; }),
+        m_store.size / 1024));
+  }
   if (m_num_known_loops != 0)
   {
     LogReport(fmt::format("came to known loops {} times, and its own code did {} of their rounds",

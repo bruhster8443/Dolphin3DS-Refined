@@ -162,6 +162,8 @@ void JitArm11::EraseKeptBlocks()
       header->block = nullptr;
   });
   m_block_cache.EraseKeptBlocks();
+  // (There won't be another store: it took too much.)
+  FreeStore(false);
 }
 
 // Erases all blocks that is_wrong accepts, in use or not, and returns how many that were. Generated
@@ -187,6 +189,13 @@ u32 JitArm11::EraseBlocks(const std::function<bool(const JitBlock&)>& is_wrong)
     }
   });
   m_skip_redirects = false;
+  for (StoredCode& code : m_store.codes)
+  {
+    if (!code.block || !is_wrong(*code.block))
+      continue;
+    ++num_erased;
+    m_block_cache.EraseKeptBlock(*std::exchange(code.block, nullptr));
+  }
   FlushCode(nullptr, nullptr);
   return num_erased;
 }
@@ -277,11 +286,17 @@ const u8* JitArm11::ReviveBlock()
   {
     block = m_block_cache.FindKeptBlock(
         address, m_ppc_state.feature_flags, [this, has_to_be_hot](const JitBlock& kept_block) {
-          return (kept_block.is_hot || !has_to_be_hot) && CanRevive(kept_block);
+          // (One that comes back from the store has to be worth its place among the hot ones.)
+          return (kept_block.is_hot || !has_to_be_hot) &&
+                 (!kept_block.is_stored || kept_block.is_hot == has_to_be_hot) &&
+                 CanRevive(kept_block);
         });
     if (!block)
       return nullptr;
   } while (!CheckCallsOf(*block));
+
+  if (block->is_stored && !PlaceStoredBlock(block))
+    return nullptr;
 
   AddStep(Step::Revive, address);
   ++m_revived_blocks;

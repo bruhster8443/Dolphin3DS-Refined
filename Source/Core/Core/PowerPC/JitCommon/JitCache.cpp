@@ -464,6 +464,23 @@ void JitBaseBlockCache::EraseSingleBlock(const JitBlock& block)
 }
 
 #ifdef __3DS__
+void JitBaseBlockCache::SetAside(JitBlock& block)
+{
+  const auto block_map_iter = FindInMap(block_map, block);
+  if (block_map_iter == block_map.end()) [[unlikely]]
+    return;
+
+  for (auto [range_start, range_end] : block.physical_addresses)
+  {
+    for (u32 i = range_start & BLOCK_RANGE_MAP_MASK; i < range_end; i += BLOCK_RANGE_SIZE)
+      block_range_map[i].erase(&block);
+  }
+
+  block.is_kept = true;
+  DestroyBlock(block);
+  m_kept_blocks.insert(block_map.extract(block_map_iter));
+}
+
 void JitBaseBlockCache::SetAllAside()
 {
   links_to.clear();

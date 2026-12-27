@@ -732,6 +732,7 @@ elseif(NINTENDO_3DS)
     PowerPC/JitArm11/JitArm11_Prefetch.cpp
     PowerPC/JitArm11/JitArm11_Profile.cpp
     PowerPC/JitArm11/JitArm11_RegCache.cpp
+    PowerPC/JitArm11/JitArm11_StoredBlocks.cpp
     PowerPC/JitArm11/JitArm11_Returns.cpp
     PowerPC/JitArm11/JitArm11_System.cpp
     PowerPC/JitArm11/JitArm11Context.h

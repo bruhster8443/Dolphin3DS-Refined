@@ -113,6 +113,19 @@ void JitArm11::EmitAccessExitTable(const u8* entry)
     Write32((distance(access_exit.access) << 16) | distance(access_exit.exit));
 }
 
+std::optional<size_t> JitArm11::FindAccessExitTable(std::span<const u32> code, const u8* entry)
+{
+  constexpr size_t HEADER_WORDS = 3;
+  const u32 entry_word = static_cast<u32>(reinterpret_cast<uintptr_t>(entry));
+  for (size_t count = 0; count + HEADER_WORDS <= code.size(); ++count)
+  {
+    const size_t index = code.size() - HEADER_WORDS - count;
+    if (code[index] == TABLE_MAGIC && code[index + 1] == entry_word && code[index + 2] == count)
+      return index;
+  }
+  return std::nullopt;
+}
+
 // This runs in the middle of generated code, which may be of a block that's been erased already.
 const u8* JitArm11::FindAccessExit(void* context, const u8* abort_pc)
 {

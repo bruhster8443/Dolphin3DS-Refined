@@ -371,6 +371,7 @@ struct HarnessAccess
   {
     return {j.m_compiled_blocks, j.m_revived_blocks};
   }
+  static u32 GetRestoredBlocks(JitArm11& j) { return j.m_restored_blocks; }
   // Usually, only a certain number of new blocks is worth the time.
   static void SaveInAnyCase(JitArm11& j) { j.m_num_new_blocks = 1000000; }
   static u32 GetLoadedBlocks(JitArm11& j) { return j.m_num_loaded_blocks; }
@@ -2038,6 +2039,16 @@ void (*g_flush_gpu)() = nullptr;
 size_t g_free_memory = MUCH_FREE_MEMORY;
 #include "frames.inc"
 
+// With COUNTS=1: what became of the blocks.
+static void PrintBlockCounts()
+{
+  if (!getenv("COUNTS"))
+    return;
+  const auto [compiled, revived] = HarnessAccess::GetBlockCounts(*g_jit);
+  printf("compiled %u blocks, used %u again, %u of them from the store\n", compiled, revived,
+         HarnessAccess::GetRestoredBlocks(*g_jit));
+}
+
 int main(int argc, char** argv)
 {
   if (getenv("PROFILE"))
@@ -2049,6 +2060,8 @@ int main(int argc, char** argv)
   if (getenv("HOTPC"))
     g_pc_costs.resize(g_region_size / 4);
   setvbuf(stdout, nullptr, _IOLBF, 0);
+  if (getenv("FREE"))  // memory: with less than 9 MiB, blocks that make room for others are gone
+    g_free_memory = strtoul(getenv("FREE"), nullptr, 0);
   if (getenv("REGION"))
     g_region_size = strtoul(getenv("REGION"), nullptr, 0);
   g_sim.count_stalls = getenv("STALLS");
@@ -2079,60 +2092,70 @@ int main(int argc, char** argv)
   if (argc > 1 && !strcmp(argv[1], "time"))
   {
     const int rc = TimeMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 1 && !strcmp(argv[1], "order"))
   {
     const int rc = OrderMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 1 && !strcmp(argv[1], "fuzz"))
   {
     const int rc = FuzzMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 4 && !strcmp(argv[1], "game"))
   {
     const int rc = GameMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 3 && !strcmp(argv[1], "compile"))
   {
     const int rc = CompileMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 4 && !strcmp(argv[1], "self"))
   {
     const int rc = SelfMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 2 && !strcmp(argv[1], "waits"))
   {
     const int rc = WaitsMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 2 && !strcmp(argv[1], "formats"))
   {
     const int rc = FormatsMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 4 && !strcmp(argv[1], "loops"))
   {
     const int rc = LoopsMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   if (argc > 2 && !strcmp(argv[1], "hot"))
   {
     const int rc = HotMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
@@ -2140,12 +2163,14 @@ int main(int argc, char** argv)
   {
     const int rc =
         argv[1][1] == 'r' ? FramesMain(argc - 1, argv + 1) : FunctionsMain(argc - 1, argv + 1);
+    PrintBlockCounts();
     fflush(stdout);
     _exit(rc);
   }
   int rc = 0;
   for (int i = 1; i < argc; i++)
     rc |= RunElf(argv[i], getenv("JITONLY") != nullptr);
+  PrintBlockCounts();
   fflush(stdout);
   _exit(rc);
 }

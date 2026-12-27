@@ -288,6 +288,9 @@ bool JitArm11::Init()
   m_compiled_blocks = 0;
   m_compiled_hot_blocks = 0;
   m_revived_blocks = 0;
+  m_restored_blocks = 0;
+  FreeStore(false);
+  m_wants_store = !m_is_compatible && !IsDebuggingEnabled();
   m_first_runs = 0;
   m_slow_dispatches = 0;
   m_slices = 0;
@@ -368,6 +371,7 @@ void JitArm11::Shutdown()
   SaveCode();
   CpuProfile::s_mark = &CpuProfile::s_first_mark;
   m_block_cache.Shutdown();
+  FreeStore(false);
   FreeDispatchTable();
   ForgetRegion();
 }
@@ -867,7 +871,8 @@ bool JitArm11::MakeRoom(CodeRing* ring, size_t size)
       const BlockHeader& header = *GetHeader(ring->oldest_block);
       if (header.block && header.block->is_kept)
       {
-        m_block_cache.EraseKeptBlock(*header.block);
+        if (!StoreBlock(header.block))
+          m_block_cache.EraseKeptBlock(*header.block);
       }
       else if (header.block)
       {
@@ -876,7 +881,8 @@ bool JitArm11::MakeRoom(CodeRing* ring, size_t size)
           m_hot_blocks.erase(header.block->effectiveAddress);
         else
           CountRunsAgain(header.block->effectiveAddress);
-        m_block_cache.EraseSingleBlock(*header.block);
+        if (!StoreBlock(header.block))
+          m_block_cache.EraseSingleBlock(*header.block);
       }
       ring->oldest_block = header.next;
     }
@@ -1953,6 +1959,8 @@ void JitArm11::ClearCache()
   // All code goes away, so nothing needs unlinking.
   m_skip_patches = true;
   m_block_cache.Clear();
+  m_wants_store |= m_store.memory != nullptr;
+  FreeStore(false);
   m_skip_patches = false;
   m_pending_patches.clear();
   ClearCodeSpace();

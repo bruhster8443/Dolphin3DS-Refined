@@ -72,6 +72,8 @@ struct JitBlockData
   bool can_be_kept = false;
   bool is_kept = false;  // it isn't in use, and may never be again
   bool is_redirected = false;
+  bool is_stored = false;  // it's kept outside of the code region (JitArm11_StoredBlocks.cpp)
+  u32 store_number = 0;    // of such a block: they're counted
   u8 unchecked_guests = 0;
   u16 assumptions = 0;
   u32 undefined_after_returns = 0;  // see JitArm11::GetUndefinedMask
@@ -220,6 +222,8 @@ public:
   // Of an earlier session. The rest of the block is up to the caller.
   JitBlock& AddKeptBlock(const JitBlockData& data);
   void EraseKeptBlock(const JitBlock& block);
+  // A block in use isn't any more, but it's kept.
+  void SetAside(JitBlock& block);
   void EraseKeptBlocks() { m_kept_blocks.clear(); }
   std::size_t GetKeptBlockCount() const { return m_kept_blocks.size(); }
 

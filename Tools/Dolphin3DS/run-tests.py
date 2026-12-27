@@ -32,6 +32,8 @@ JIT_SETTINGS = {
     "compatible": {"COMPAT": "1", "TIERS": "1"},
     "sessions": {"SESSIONS": "1", "TIERS": "1", "HISTORY": "100", "ABI": "1"},
     "first-runs": {"FIRSTRUNS": "1", "TIERS": "1", "ABI": "1", "IRQ": "2503"},
+    # So little room for code that blocks make room for others all the time, and come back.
+    "little-room": {"REGION": "0x20000", "TIERS": "1", "HISTORY": "100", "ABI": "1"},
 }
 
 # What there's more of in random programs, in percent: accesses to arrays and loops with pointers,

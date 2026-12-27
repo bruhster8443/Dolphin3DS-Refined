@@ -333,6 +333,8 @@ void JitArm11::SaveCode()
   const bool is_worth_it = m_num_new_blocks >= min_new_blocks;
   if (!m_has_code_file && !is_worth_it)
     return;
+  // Only the blocks in the code region go to the file, and that takes memory.
+  FreeStore(true);
 
   const std::string temporary_file = GetNameInUse(s_code_file);
   if (m_mmu.HasBadAccesses())

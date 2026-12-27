@@ -64,9 +64,11 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <deque>
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -529,6 +531,31 @@ private:
     return {block.checked_entry, block.normalEntry};
   }
   static void RestoreEntries(JitBlock* block);
+
+  // --- Blocks that had to make room for others (JitArm11_StoredBlocks.cpp) ---
+
+  struct StoredCode
+  {
+    JitBlock* block;  // nullptr once it's gone or back in the code region
+    u32 offset;
+    u32 size;
+  };
+  struct Store
+  {
+    std::unique_ptr<u8[]> memory;
+    size_t size = 0;
+    size_t next = 0;               // where the next code goes
+    std::deque<StoredCode> codes;  // the oldest first
+    u32 first_number = 0;          // the oldest one's JitBlock::store_number
+  };
+  void CreateStore();
+  void FreeStore(bool erase_blocks);
+  bool StoreBlock(JitBlock* block);
+  bool MoveCode(std::span<u32> code, const u8* old_begin, const u8* new_begin,
+                size_t table_index) const;
+  bool PlaceStoredBlock(JitBlock* block);
+  Store m_store;
+  bool m_wants_store = false;  // but there's none yet
 
   // --- Compiled code on the SD card (JitArm11_CodeFile.cpp) ---
 
@@ -1169,6 +1196,8 @@ private:
   // else. If it raises a data abort, the block is left there, like with AddSpeculationExit.
   void AddAccessExit();
   void EmitAccessExitTable(const u8* entry);  // after the far code, which has the exits
+  // The index of the table's first word in the code of a block with this entry.
+  static std::optional<size_t> FindAccessExitTable(std::span<const u32> code, const u8* entry);
   // How much code a block may have for its table to work.
   static constexpr size_t MAX_ROOM_WITH_ACCESS_EXITS = 0x40000;
   // Called when there was a data abort: returns the exit, or nullptr if the instruction has none.
@@ -1915,6 +1944,7 @@ private:
   u32 m_compiled_blocks = 0;
   u32 m_compiled_hot_blocks = 0;
   u32 m_revived_blocks = 0;
+  u32 m_restored_blocks = 0;  // of those, the ones that came back into the code region
   u32 m_first_runs = 0;
   u32 m_slow_dispatches = 0;  // blocks that weren't in the dispatch table
   u32 m_slices = 0;
