@@ -555,6 +555,8 @@ private:
                 size_t table_index) const;
   bool PlaceStoredBlock(JitBlock* block);
   Store m_store;
+  static constexpr size_t MAX_STORE_SIZE = 4 * 1024 * 1024;
+  size_t m_max_store_size = MAX_STORE_SIZE;  // less once a store has taken too much
   bool m_wants_store = false;  // but there's none yet
 
   // --- Compiled code on the SD card (JitArm11_CodeFile.cpp) ---

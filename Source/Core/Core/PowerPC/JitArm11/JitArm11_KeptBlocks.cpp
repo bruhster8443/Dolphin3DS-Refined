@@ -162,7 +162,13 @@ void JitArm11::EraseKeptBlocks()
       header->block = nullptr;
   });
   m_block_cache.EraseKeptBlocks();
-  // (There won't be another store: it took too much.)
+  // The store took too much, so the next one gets half as much at most. (Without any, what made
+  // room for other code would have to be compiled again for the rest of the game.)
+  if (m_store.memory)
+  {
+    m_max_store_size = m_store.size / 2;
+    m_wants_store = true;
+  }
   FreeStore(false);
 }
 

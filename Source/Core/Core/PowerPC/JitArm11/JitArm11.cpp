@@ -293,6 +293,7 @@ bool JitArm11::Init()
   m_restored_blocks = 0;
   FreeStore(false);
   m_wants_store = !m_is_compatible && !IsDebuggingEnabled();
+  m_max_store_size = MAX_STORE_SIZE;
   m_first_runs = 0;
   m_slow_dispatches = 0;
   m_slices = 0;

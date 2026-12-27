@@ -36,7 +36,6 @@ namespace
 // code in the store, there's about half a byte in JitBlocks and maps.
 constexpr size_t MIN_FREE_MEMORY = 9 * 1024 * 1024;
 constexpr size_t MIN_STORE_SIZE = 512 * 1024;
-constexpr size_t MAX_STORE_SIZE = 4 * 1024 * 1024;
 
 constexpr u32 LOAD_NEXT_BUT_ONE = 0xE59F0000;  // ldr r0, [pc, #0]
 
@@ -56,7 +55,7 @@ void JitArm11::CreateStore()
   if (free_memory <= MIN_FREE_MEMORY)
     return;
   const size_t size =
-      Common::AlignDown(std::min((free_memory - MIN_FREE_MEMORY) / 3 * 2, MAX_STORE_SIZE), 4096);
+      Common::AlignDown(std::min((free_memory - MIN_FREE_MEMORY) / 3 * 2, m_max_store_size), 4096);
   if (size < MIN_STORE_SIZE)
     return;
   m_store.memory.reset(new (std::nothrow) u8[size]);
