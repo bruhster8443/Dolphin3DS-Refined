@@ -522,6 +522,26 @@ void Skipper::OnFrameEnd()
   const FrameTime time{.now_us = now,
                        .frame_us = now - std::exchange(m_last_time_us, now),
                        .spare_us = spare - std::exchange(m_last_spare_us, spare)};
+
+  // For the report: what this frame has cost. The first one after a long break isn't a frame.
+  {
+    constexpr u64 LONGEST_US = 1'000'000;
+    const u64 wait = FrameSkip::s_cpu_wait_us.load(std::memory_order_relaxed);
+    const u64 compile = JitArm11::GetCompileTime();
+    const u64 total = now - std::exchange(m_cost_last_us, now);
+    const u64 slept = spare - std::exchange(m_cost_last_spare_us, spare);
+    const u64 waited = wait - std::exchange(m_cost_last_wait_us, wait);
+    const u64 compiled = compile - std::exchange(m_cost_last_compile_us, compile);
+    if (total < LONGEST_US)
+    {
+      auto& cost = FrameSkip::s_frame_costs[(m_is_hidden ? 1 : 0) | (m_is_next_hidden ? 2 : 0)];
+      ++cost.frames;
+      cost.total_us += total;
+      cost.spare_us += slept;
+      cost.wait_us += waited;
+      cost.compile_us += compiled;
+    }
+  }
   if (m_is_hidden)
   {
     ++m_num_hidden;

@@ -120,6 +120,20 @@ inline std::atomic<std::uint32_t> s_batches{0};
 inline std::atomic<std::uint32_t> s_gpu_parts{0};
 inline std::atomic<std::uint32_t> s_vertices{0};
 
+// What the game's frames cost the emulated CPU, by what Boost left out, in microseconds since the
+// last report: all of the time, and of it the time that it slept, waited for the GPU thread and
+// compiled. A frame's kind: bit 0, nobody sees it; bit 1, nobody sees the one after it (which some
+// games already prepare now). Emulated CPU thread only.
+struct FrameCost
+{
+  std::uint32_t frames = 0;
+  std::uint64_t total_us = 0;
+  std::uint64_t spare_us = 0;
+  std::uint64_t wait_us = 0;
+  std::uint64_t compile_us = 0;
+};
+inline std::array<FrameCost, 4> s_frame_costs{};
+
 // For the counters that only one thread changes.
 inline void Count(std::atomic<std::uint32_t>& counter, std::uint32_t amount = 1)
 {

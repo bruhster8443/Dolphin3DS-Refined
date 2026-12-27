@@ -427,6 +427,19 @@ void JitArm11::LogProfile()
     LogReport(fmt::format("did the game's square root itself {} times",
                           std::exchange(m_num_native_routines, 0)));
   }
+  constexpr std::array<const char*, 4> FRAME_KINDS{"shown", "hidden", "shown before a hidden one",
+                                                   "hidden before a hidden one"};
+  for (size_t i = 0; i < FRAME_KINDS.size(); ++i)
+  {
+    const FrameSkip::FrameCost cost = std::exchange(FrameSkip::s_frame_costs[i], {});
+    if (cost.frames == 0)
+      continue;
+    const auto ms = [&cost](u64 us) { return us / 1000.0 / cost.frames; };
+    LogReport(fmt::format("frames {}: {}, each {:.1f} ms, of which asleep {:.1f}, waiting for video "
+                          "{:.1f}, compiling {:.1f}",
+                          FRAME_KINDS[i], cost.frames, ms(cost.total_us), ms(cost.spare_us),
+                          ms(cost.wait_us), ms(cost.compile_us)));
+  }
   LogSystemCallHandler();
   LogReport(m_system.GetCoreTiming().DescribeEventCounts());
   LogFormatRepairs();

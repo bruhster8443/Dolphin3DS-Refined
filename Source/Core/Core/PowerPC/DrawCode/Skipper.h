@@ -198,6 +198,11 @@ private:
   u64 m_last_idle_ticks = 0;
   u64 m_last_time_us = 0;
   u64 m_last_spare_us = 0;
+  // Only for the report.
+  u64 m_cost_last_us = 0;
+  u64 m_cost_last_spare_us = 0;
+  u64 m_cost_last_wait_us = 0;
+  u64 m_cost_last_compile_us = 0;
   u64 m_last_drawn_us = 0;
   // Those that the video thread had finished by then.
   u32 m_last_frame_count = 0;
