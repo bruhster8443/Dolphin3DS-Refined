@@ -30,16 +30,59 @@ Dolphin3DS runs GameCube and Wii games on the 3DS itself. Nothing is streamed fr
 real Dolphin with a new JIT that turns the games' PowerPC code into code for the 3DS's ARM11 CPU, and
 a new renderer that draws with the 3DS's GPU.
 
-## This fork: Dolphin-3DS-Refined
+## This fork: Dolphin3DS-Refined
 
-Upstream's engine with its own screens:
+This is a fork of [adh64/Dolphin3DS](https://github.com/adh64/Dolphin3DS). It has upstream's engine up to
+[`ff324be`](https://github.com/adh64/Dolphin3DS/commit/ff324be6), and adds what's listed here. The rest of
+this readme is mostly upstream's.
 
-- **Menu:** game list on the bottom screen, box art and details on the top screen. Put box art in
-  `sdmc:/3ds/Dolphin/Covers/` as `<game ID>.png`, or the game's banner is shown.
-- **Settings:** CPU core, renderer, dual core, virtual GameCube and Wii CPU clocks, audio, screen
-  size, frameskip, VI Skip and reset to defaults.
-- **In a game:** status screen with a Boost switch, and a menu (tap the screen or SELECT). The
-  bottom screen can be left black. Hold SELECT to stop the game.
+### New screens before a game
+
+- Game list on the bottom screen. The top screen follows the highlighted game: box art, title, console,
+  region and game ID
+- Your own box art: `sdmc:/3ds/Dolphin/Covers/<game ID>.png` (or `<file name>.png`). Without it, the game's
+  banner is shown
+- `.wad` files show up in the game list
+- Settings sorted into CPU, Video / Audio, Emulator and Controls, in the style of the in-game menu
+
+### New in-game screen and menu
+
+- Status screen with FPS, speed, memory, game time and a **Boost Mode** switch
+- Menu that pauses the game (tap the screen or SELECT), with the settings that can change while playing
+- The bottom screen can be left black
+
+### New settings
+
+- Virtual CPU clock from 10 to 100%, separately for GameCube and Wii games
+- Frameskip: off, 1, 2, 3 or auto
+- Screen size: 4:3 or stretched
+- Audio on or off
+- VI Skip (off by default; games may freeze)
+- Fast square root (off by default; same results, meant as a small speed-up in some games)
+- Reset to defaults
+
+### Controller options
+
+- Change the GameCube buttons from the settings, and swap the D-Pad with the Circle Pad
+- Wii Remote held upright or sideways, with buttons, shaking and swinging that can be changed. This also
+  lets you play games that don't accept a Nunchuk, such as Wii Sports
+- Choose the controller while a Wii game runs. It's remembered for each game
+- The Wii Remote with Nunchuk works as before, but its buttons can't be changed in the settings yet
+
+### Speed and fixes
+
+- Compiled blocks that have to make room for others are kept in ordinary memory, so they needn't be
+  compiled again
+- Fixes for pictures that a game only draws once, and for a hang when the game runs ahead of the video core
+- Fixes for an out-of-bounds read in the software renderer's output, and for the error screen being painted
+  over
+- The report in `dolphin.log` also shows what shown and Boost-hidden frames cost the CPU
+
+### Getting this fork
+
+The [releases](https://github.com/adh64/Dolphin3DS/releases) linked in this readme are upstream's and don't
+have these changes. GitHub Actions builds this fork's CIA on each push: download the `Dolphin3DS-cia` file
+from a run on this repository's **Actions** tab, or [build it yourself](#building-from-source).
 
 ## Features
 
@@ -146,7 +189,7 @@ If something goes wrong with it, tap the switch again to switch it off.
 Hold SELECT before you turn the console off: that's when the game's compiled code goes to the SD card, which
 can take a few seconds.
 
-You can change the controls in `Config/GCPadNew.ini` and `Config/WiimoteNew.ini`.
+You can change the controls in the settings, or in `Config/GCPadNew.ini` and `Config/WiimoteNew.ini`.
 
 In the game list:
 
@@ -162,28 +205,27 @@ By touch, tap a game to choose it, and tap it again to start it.
 
 ## Settings
 
-<img src="docs/images/settings.png" width="400" alt="Both screens with the settings: the list below, and the choices for the selected one above">
-
 Press **X** in the game list. Dolphin3DS remembers your choices.
 
-| Setting | Choices |
-| --- | --- |
-| Game code | `JIT` is the usual choice. `JIT, compatible` does without the JIT's riskier tricks. The two interpreters are only good for finding out what's wrong |
-| Graphics | `3DS GPU` is the usual choice. `3DS GPU, compatible` leaves the vertices to the CPU. `Software` doesn't use the 3DS GPU at all, and is only good for finding out what's wrong |
-| Two cores | `Always` runs every game and its graphics at the same time. `Always, in step` lets the game wait for the graphics more often. `If stable` only uses two cores for the games that Dolphin knows to work with them |
-| Details in games | While you play, the bottom screen also shows what the CPU cores are doing, the free memory, and Dolphin's messages. [How It Works](docs/How-It-Works.md#the-bottom-screen) explains them |
-| Default settings | Resets all settings and the controls |
-| About Dolphin3DS | Shows which build it is, and where to find it on GitHub and Discord |
+| Category | Setting | What it does |
+| --- | --- | --- |
+| CPU | Virtual GC CPU clock, Virtual Wii CPU clock | Underclocks the emulated CPU, 10 to 100% |
+| CPU | Game code | `JIT` is the usual choice. `JIT (compat.)` does without the JIT's riskier tricks. The interpreters are only good for finding out what's wrong |
+| CPU | Dual core | `fastest` lets the game run ahead of the video core. `in step` makes it wait more often: try it if a game hangs or flickers. `if stable` only uses two cores for the games that Dolphin knows to work with them |
+| Video / Audio | Graphics, Audio, Screen size | The renderer (`3DS GPU` is the usual choice, `Software video` is only for testing), sound, and 4:3 or stretched |
+| Emulator | Frameskip, Bottom screen, VI Skip, Fast square root | See [this fork's settings](#new-settings) |
+| Emulator | Reset to defaults | Resets all settings and the controls |
+| Controls | | See [this fork's controls](#controller-options) |
 
 ## Troubleshooting
 
 | Problem | What to try |
 | --- | --- |
 | Something goes wrong with Boost | Tap the **Boost Mode** switch again to turn it off. If the game doesn't get that far any more, delete the folder `sdmc:/3ds/Dolphin/Cache/Boost/`. |
-| A game crashes, freezes or behaves strangely | Set **Game code** to `JIT, compatible` in the [settings](#settings). |
+| A game crashes, freezes or behaves strangely | Set **Game code** to `JIT (compat.)` in the [settings](#settings). |
 | A game goes wrong every time, but it didn't before | Delete the folder `sdmc:/3ds/Dolphin/Cache/JIT/`. Dolphin3DS compiles the game's code again. |
-| Something looks wrong | Set **Graphics** to `3DS GPU, compatible`. If it's still wrong, `Software` shows whether the 3DS GPU is to blame. |
-| A game hangs, or its picture flickers | Set **Two cores** to `Always, in step`. |
+| Something looks wrong | Set **Graphics** to `3DS GPU (compat.)`. If it's still wrong, `Software video` shows whether the 3DS GPU is to blame. |
+| A game hangs, or its picture flickers | Set **Dual core** to `in step`. |
 | There's no sound | `sdmc:/3ds/dspfirm.cdc` is missing. Run DSP1. |
 | A button press gets lost | Hold it a little longer. A quick tap can fall between two of the game's looks at the controller. |
 | It says that there isn't enough memory | It only runs on a **New** 3DS, New 3DS XL or New 2DS XL. |
@@ -218,8 +260,8 @@ submodules.
 3. Build it:
 
    ```sh
-   git clone https://github.com/adh64/Dolphin3DS.git
-   cd Dolphin3DS
+   git clone https://github.com/bruhster8443/Dolphin3DS-Refined.git
+   cd Dolphin3DS-Refined
    ./build-3ds.sh
    ```
 
