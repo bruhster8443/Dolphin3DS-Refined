@@ -1,10 +1,12 @@
 // "jit sqrt CODE": JitArm11's own square root (JitArm11_NativeRoutines.cpp) against the function
 // that it stands for. CODE has that function's 146 instructions as hex words, one per line, as a log
-// shows them: it's part of a game, so it isn't here.
+// shows them: it's part of a game, so it isn't here. The settings have to be NATIVE_SQRT=1 and ABI=0,
+// as the programs look at registers that functions don't return anything in.
 namespace
 {
 constexpr u32 SQRT_PROGRAM = 0x80008000;
 constexpr u32 SQRT_FUNCTION = 0x80009000;
+constexpr u32 SQRT_WRAPPER = 0x80009800;  // "b sqrt", which is what programs call
 constexpr u32 SQRT_R2 = 0x80108000;
 constexpr u32 SQRT_R13 = 0x80118000;
 constexpr s32 SQRT_ONE_OFFSET = -28576;
@@ -70,13 +72,14 @@ static int SqrtMain(const char* path)
     words.push_back(word);
   fclose(file);
 
+  memset(g_ram, 0, RAM_SIZE);
+  InitGuest(0x0000A032);
+  HarnessAccess::RebuildHostPageTable(*g_jit);
+  for (size_t i = 0; i < words.size(); ++i)
+    WriteGuest32(SQRT_FUNCTION + i * 4, words[i]);
+  WriteGuest32(SQRT_R2 + SQRT_ONE_OFFSET, 0x3ff00000);
+  // The function doesn't write to anything but its stack frame.
   const auto set_up = [&](u64 x, std::mt19937_64 rng) {
-    memset(g_ram, 0, RAM_SIZE);
-    InitGuest(0x0000A032);
-    HarnessAccess::RebuildHostPageTable(*g_jit);
-    for (size_t i = 0; i < words.size(); ++i)
-      WriteGuest32(SQRT_FUNCTION + i * 4, words[i]);
-    WriteGuest32(SQRT_R2 + SQRT_ONE_OFFSET, 0x3ff00000);
     for (u32 i = 0; i < 32; ++i)
       g_ppc->gpr[i] = u32(rng());
     g_ppc->gpr[1] = 0x81700000;
@@ -108,6 +111,9 @@ static int SqrtMain(const char* path)
 
   // The function itself against the interpreter.
   u32 runs = 0, done = 0, failures = 0;
+  constexpr int MAX_CYCLES_OFF = 24;  // of about 900
+  int max_off = 0;
+  s64 sum_off = 0;
   std::mt19937_64 rng(1);
   for (u32 i = 0; i < 60000; ++i)
   {
@@ -133,8 +139,20 @@ static int SqrtMain(const char* path)
     actual.cycles = 100000 - g_ppc->downcount;
     const bool is_usual = (x >> 52) > 0 && (x >> 52) < 0x7ff;
     SqrtState wanted = is_usual ? expected : before;
-    if (!is_usual)
+    // (The cycles are only nearly right, see there.)
+    const u32 taken = actual.cycles;
+    if (is_usual)
+    {
+      const int off = int(actual.cycles) - int(expected.cycles);
+      max_off = std::max(max_off, std::abs(off));
+      sum_off += off;
+      if (std::abs(off) <= MAX_CYCLES_OFF)
+        actual.cycles = wanted.cycles;
+    }
+    else
+    {
       actual.cycles = wanted.cycles = 0;
+    }
     done += is_done;
     if (is_done != is_usual || memcmp(&actual, &wanted, sizeof(SqrtState)) != 0)
     {
@@ -149,20 +167,20 @@ static int SqrtMain(const char* path)
       }
     }
 
-    // With too little left of the slice, it has to leave everything alone.
+    // It also does all of its work if the slice ends meanwhile.
     if (is_done)
     {
       set_up(x, seed);
-      g_ppc->downcount = expected.cycles;
-      const SqrtState untouched = get_state();
+      g_ppc->downcount = 100;
       const bool did_it = HarnessAccess::RunSquareRoot(*g_jit, SQRT_ONE_OFFSET);
-      const SqrtState after = get_state();
-      failures += did_it || g_ppc->downcount != s32(expected.cycles) ||
-                  memcmp(&after, &untouched, sizeof(SqrtState)) != 0;
+      SqrtState after = get_state();
+      after.cycles = actual.cycles;
+      failures += !did_it || g_ppc->downcount != 100 - s32(taken) ||
+                  memcmp(&after, &actual, sizeof(SqrtState)) != 0;
     }
   }
 
-  // Programs that call it over and over, run by the JIT. Short timing slices end inside of it, too.
+  // Programs that call it over and over, run by the JIT. With short timing slices, it's late for the next event.
   // The interpreter's run says what has to come out.
   constexpr u32 INPUTS = 0x80200000;
   constexpr u32 OUTPUTS = 0x80400000;
@@ -173,7 +191,7 @@ static int SqrtMain(const char* path)
       0x3fc08040,                                     // lis r30, 0x8040
       0x3ba00000 | COUNT,                             // li r29, COUNT
       0xc83f0000,                                     // loop: lfd f1, 0(r31)
-      0x48000001 | (SQRT_FUNCTION - 0x80008010),      // bl sqrt
+      0x48000001 | (SQRT_WRAPPER - 0x80008010),       // bl wrapper
       0xd83e0000,                                     // stfd f1, 0(r30)
       0x7f800026,                                     // mfcr r28
       0x939e0008,                                     // stw r28, 8(r30)
@@ -188,7 +206,7 @@ static int SqrtMain(const char* path)
       0x48000000 | ((END_PC - 0x8000805c) & 0x03fffffc),  // b end
   };
   const u32 old_poll_period = g_poll_period;
-  for (const u32 period : {10000u, 700u, 300u})
+  for (const u32 period : {10000u, 100000u, 700u, 300u})
   {
     g_poll_period = period;
     std::vector<u32> results[2];
@@ -201,6 +219,7 @@ static int SqrtMain(const char* path)
       // (Without XER[SO], which programs don't use with compares.)
       g_ppc->cr.Set(0);
       g_ppc->xer_so_ov = 0;
+      WriteGuest32(SQRT_WRAPPER, 0x48000000 | ((SQRT_FUNCTION - SQRT_WRAPPER) & 0x03fffffc));
       for (size_t i = 0; i < std::size(program); ++i)
         WriteGuest32(SQRT_PROGRAM + i * 4, program[i]);
       for (u32 i = 0; i < COUNT; ++i)
@@ -222,7 +241,8 @@ static int SqrtMain(const char* path)
       {
         const u32 native = HarnessAccess::GetNativeRuns(*g_jit) - natives;
         const bool is_right = !g_timeout && results[0] == results[1];
-        failures += !is_right || native == 0;
+        // (Only what isn't a usual number is left to the game's own code.)
+        failures += !is_right || native < COUNT * 3 / 4;
         if (getenv("SHOW"))
         {
           int shown = 0;
@@ -240,6 +260,7 @@ static int SqrtMain(const char* path)
     }
   }
   g_poll_period = old_poll_period;
-  printf("sqrt: %u numbers, %u done by C++, %u failures\n", runs, done, failures);
+  printf("sqrt: %u numbers, %u done by C++, %u failures; cycles off by %d at most, %.2f on average\n",
+         runs, done, failures, max_off, double(sum_off) / std::max(done, 1u));
   return failures != 0;
 }

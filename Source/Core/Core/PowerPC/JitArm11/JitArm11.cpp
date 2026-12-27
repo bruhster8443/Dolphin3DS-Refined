@@ -952,7 +952,9 @@ bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
                                     {.history = m_branch_history,
                                      .other_starts = m_hot_blocks,
                                      .trusts_returns = m_follows_convention,
-                                     .passes_interrupt_switches = CanPassInterruptSwitches()}) :
+                                     .passes_interrupt_switches = CanPassInterruptSwitches(),
+                                     .native_start = m_native_sqrt ? SQRT_FIRST : 0,
+                                     .is_native = &m_is_native}) :
           analyzer.Analyze(address, &code_block, &m_code_buffer, m_code_buffer.size());
   if (code_block.m_memory_exception)
   {

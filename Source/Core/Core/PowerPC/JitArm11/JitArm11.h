@@ -1247,7 +1247,12 @@ private:
   static const LoopJobs::Job* PrepareKnownLoop(JitArm11* jit, u32 index);
 
   // JitArm11_NativeRoutines.cpp
+  static constexpr u32 SQRT_FIRST = 0x9421ffe0;  // stwu r1, -32(r1)
   bool IsSquareRoot(u32 address, UGeckoInstruction first) const;
+  // For PPCAnalyzer::PathRules.
+  const std::function<bool(u32)> m_is_native = [this](u32 address) {
+    return IsSquareRoot(address, UGeckoInstruction{SQRT_FIRST});
+  };
   void CompileNativeRoutine();
   static u32 RunSquareRoot(JitArm11* jit, s32 one_offset);
 

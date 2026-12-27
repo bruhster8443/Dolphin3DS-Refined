@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // JitArm11: runs a few functions that games spend much time in as C++, with the same results in
-// registers, flags and memory, and the same number of cycles.
+// registers, flags and memory, and (nearly) the same number of cycles.
 //
 // For now that's one: the square root of the C library (fdlibm's __ieee754_sqrt), which finds its
 // result bit by bit with integers. Wii Sports spends much of its time in it.
+//
+// Such a function always gets a block of its own: PPCAnalyzer doesn't go on into it, or callers
+// would have the slow code in their blocks.
 
 #include "Core/PowerPC/JitArm11/JitArm11.h"
 
 #include <array>
 #include <bit>
+#include <cmath>
 
 #include "Common/CommonTypes.h"
 #include "Common/Hash.h"
@@ -27,7 +31,6 @@ using namespace JitArm11Offsets;
 namespace
 {
 constexpr u32 SQRT_INSTRUCTIONS = 146;
-constexpr u32 SQRT_FIRST = 0x9421ffe0;   // stwu r1, -32(r1)
 constexpr u32 SQRT_SECOND = 0xd8210008;  // stfd f1, 8(r1)
 // Where it loads 1.0, from small data.
 constexpr u32 SQRT_ONE_INDEX = 110;
@@ -36,6 +39,26 @@ constexpr std::array<u32, 5> SQRT_LINKED{10, 21, 22, 23, SQRT_ONE_INDEX};
 constexpr u32 SQRT_CHECKSUM = 0x8afe7cda;
 // What the function has on the stack.
 constexpr u32 SQRT_FRAME = 32;
+
+// (std::sqrt would check for negative numbers.)
+double HostSquareRoot(double value)
+{
+#ifdef __arm__
+  double result;
+  __asm__("vsqrt.f64 %P0, %P1" : "=w"(result) : "w"(value));
+  return result;
+#else
+  return std::sqrt(value);
+#endif
+}
+
+u32 CountOnes(u32 value)
+{
+  value -= (value >> 1) & 0x55555555;
+  value = (value & 0x33333333) + ((value >> 2) & 0x33333333);
+  value = (value + (value >> 4)) & 0x0f0f0f0f;
+  return (value * 0x01010101) >> 24;
+}
 }  // namespace
 
 bool JitArm11::IsSquareRoot(u32 address, UGeckoInstruction first) const
@@ -122,94 +145,52 @@ u32 JitArm11::RunSquareRoot(JitArm11* jit, s32 one_offset)
   if (static_cast<u32>(one[0]) != 0x3ff00000 || static_cast<u32>(one[1]) != 0)
     return 0;
 
-  // From here on, the numbers in the comments are offsets into the function, and `cycles` counts
-  // the instructions that it would have run, which take one cycle each.
-  u32 cycles = 8 + 2 + 2 + 5;  // 0x00, 0x34, 0x64, 0xb8
-
+  // The function finds a root of 54 bits, one after the other: 22 of them in r12 (from 1 to 2 in
+  // fixed point), and then 32 in r10. What it leaves in the registers follows from that root and
+  // from what remains.
   const u32 r3 = hx >> 20;
-  u32 r0 = lx;
-  u32 r6 = (hx & 0x000fffff) | 0x00100000;
-  const auto double_remainder = [&r0, &r6] {
-    r6 = r6 + r6 + (r0 >> 31);
-    r0 += r0;
-  };
-  if (((r3 - 1023) & 1) != 0)
+  const u32 is_odd = (r3 - 1023) & 1;
+  const u64 mantissa = ((x & 0x000fffffffffffff) | 0x0010000000000000) << is_odd;
+  // The CPU's root has 53 bits, rounded in one way or another. The remainder says if the one of 54
+  // bits is next to it. It's far smaller than 2^63, so the lowest 64 bits are enough for it.
+  u64 root = ((std::bit_cast<u64>(HostSquareRoot(std::bit_cast<double>(x))) & 0x000fffffffffffff) |
+              0x0010000000000000)
+             << 1;
+  s64 remainder = static_cast<s64>((mantissa << 54) - root * root);
+  while (remainder < 0)
   {
-    double_remainder();
-    cycles += 4;  // 0xcc
+    remainder += static_cast<s64>(2 * root - 1);
+    --root;
   }
-  double_remainder();
-  cycles += 4 + 6;  // 0xdc, 0xec
-
-  u32 r4 = 0;
-  u32 r5 = 0;
-  u32 r8 = 0;
-  u32 r9 = 0;
-  u32 r10 = 0;
-  u32 r11 = 0;
-  u32 r12 = 0;
-  for (u32 r7 = 0x00200000; r7 != 0; r7 >>= 1)
+  while (remainder > static_cast<s64>(2 * root))
   {
-    cycles += 2 + 3 + 5;  // 0x130, 0x104, 0x11c
-    r4 = r11 + r7;
-    if (static_cast<s32>(r4) <= static_cast<s32>(r6))
-    {
-      r11 = r4 + r7;
-      r6 -= r4;
-      r12 += r7;
-      cycles += 3;  // 0x110
-    }
-    r5 = r0 >> 31;
-    r4 = r6 + r6;
-    double_remainder();
+    remainder -= static_cast<s64>(2 * root + 1);
+    ++root;
   }
-  cycles += 2 + 2;  // 0x130 (leaving), 0x138
 
-  for (u32 r7 = 0x80000000; r7 != 0; r7 >>= 1)
-  {
-    cycles += 2 + 4 + 5;  // 0x1a8, 0x140, 0x194
-    r8 = r9 + r7;
-    r5 = r11;
-    bool subtract = static_cast<s32>(r11) < static_cast<s32>(r6);
-    if (!subtract)
-    {
-      cycles += 1;  // 0x150
-      if (r11 == r6)
-      {
-        cycles += 2;  // 0x154
-        subtract = r8 <= r0;
-      }
-    }
-    if (subtract)
-    {
-      cycles += 5 + 3 + 2;  // 0x15c, 0x17c, 0x18c
-      r9 = r8 + r7;
-      r4 = (r8 & 0x80000000) + 0x80000000;
-      if (r4 == 0)
-      {
-        cycles += 2;  // 0x170
-        if ((r9 & 0x80000000) == 0)
-        {
-          r11 += 1;
-          cycles += 1;  // 0x178
-        }
-      }
-      r6 -= r5;
-      if (r0 < r8)
-      {
-        r6 -= 1;
-        cycles += 1;  // 0x188
-      }
-      r0 -= r8;
-      r10 += r7;
-    }
-    r5 = r0 >> 31;
-    r4 = r6 + r6;
-    double_remainder();
-  }
-  cycles += 2 + 2;  // 0x1a8 (leaving), 0x1b0
+  u32 r12 = static_cast<u32>(root >> 32);
+  u32 r10 = static_cast<u32>(root);
+  const u32 r6 = static_cast<u32>(static_cast<u64>(remainder) >> 31);
+  const u32 r9 = static_cast<u32>(root << 1);
+  const u32 r11 = static_cast<u32>(root >> 31);
+  const u32 r8 = static_cast<u32>((root & ~u64{1}) << 1) + 1;
 
-  const bool inexact = (r6 | r0) != 0;
+  // How many cycles the function takes: the instructions that it would have run, one cycle each.
+  // (The numbers in the comments are offsets into it.) The only thing that's not exact is how
+  // often a subtraction in the second loop borrows, which would need the loop: every other time.
+  // Then there are the comparisons of its first words that end in a draw, but those are rare.
+  const u32 first_ones = CountOnes(r12);
+  const u32 second_ones = CountOnes(r10);
+  u32 cycles = 8 + 2 + 2 + 5 + 4 * is_odd + 4 + 6;       // 0x00 to 0xec
+  cycles += 22 * (2 + 3 + 5) + 3 * first_ones + 2 + 2;   // 0x104 to 0x138
+  cycles += 32 * (2 + 4 + 5 + 1) + 9 * second_ones + 4;  // 0x140 to 0x1b0
+  cycles += second_ones / 2;                             // 0x188
+  if ((r10 & 0x80000000) != 0)
+    cycles += 3;  // 0x170, 0x178
+  if ((r10 & 0x40000000) != 0)
+    cycles += 2 * CountOnes(r10 & 0x3fffffff);  // 0x170
+
+  const bool inexact = remainder != 0;
   if (inexact)
   {
     cycles += 5;  // 0x1b8
@@ -227,10 +208,10 @@ u32 JitArm11::RunSquareRoot(JitArm11* jit, s32 one_offset)
     }
   }
   cycles += 6;  // 0x20c
-  r0 = r12 & 1;
-  r4 = static_cast<u32>(static_cast<s32>(r12) >> 1) + 0x3fe00000;
+  u32 r0 = r12 & 1;
+  u32 r4 = static_cast<u32>(static_cast<s32>(r12) >> 1) + 0x3fe00000;
   const u32 compared = r0;
-  r5 = r10 >> 1;
+  u32 r5 = r10 >> 1;
   if (r0 == 1)
   {
     r5 |= 0x80000000;
@@ -240,9 +221,8 @@ u32 JitArm11::RunSquareRoot(JitArm11* jit, s32 one_offset)
   r0 = std::rotl(r3 - 1023, 19) & 0xfff00000;
   r4 += r0;
 
-  // The slice has to go on past the function: interrupts come when they would have.
-  if (static_cast<s32>(cycles) >= state.downcount)
-    return 0;
+  // If the slice ends meanwhile, that's noticed when the function returns, as for any long block:
+  // events are up to 1000 cycles late then, which CoreTiming makes up for.
   state.downcount -= cycles;
 
   auto* const stack = reinterpret_cast<PowerPC::BigEndian<u32>*>(uintptr_t{host_frame});

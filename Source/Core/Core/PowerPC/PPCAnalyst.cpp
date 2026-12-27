@@ -1789,6 +1789,8 @@ PPCAnalyzer::UsualPath PPCAnalyzer::FindUsualPath(u32 start, u32 max_instruction
     if (!result.valid || HLE::GetHookByAddress(address) != 0)
       return path;
     const UGeckoInstruction inst = result.hex;
+    if (address != start && rules.IsNative(address, inst))
+      return path;
     const GekkoOPInfo* const opinfo = PPCTables::GetOpInfo(inst, address);
     const u32 next = address + 4;
     if (inst.OPCD == 18)
@@ -1974,6 +1976,8 @@ u32 PPCAnalyzer::AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buf
         block->m_memory_exception = true;
       break;
     }
+    if (count != 0 && count >= skip_end && rules.IsNative(address, result.hex))
+      break;
     const u32 index = count++;
     call_of.push_back(call);
     CodeOp& op = code[index];

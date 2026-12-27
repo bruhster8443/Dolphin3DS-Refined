@@ -350,6 +350,15 @@ public:
     bool trusts_returns;
     // Whether the block goes on after an mtmsr that only switches interrupts on or off.
     bool passes_interrupt_switches;
+    // Functions that the JIT has something better for, but only at the start of a block: none goes
+    // on into them. Their first instruction (0: there are none), and what says whether it's one.
+    u32 native_start = 0;
+    const std::function<bool(u32)>* is_native = nullptr;
+
+    bool IsNative(u32 address, UGeckoInstruction first) const
+    {
+      return first.hex == native_start && is_native && (*is_native)(address);
+    }
   };
   u32 AnalyzeUsualPath(u32 address, CodeBlock* block, CodeBuffer* buffer,
                        const PathRules& rules) const;
