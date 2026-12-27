@@ -550,6 +550,7 @@ private:
   };
   void CreateStore();
   void FreeStore(bool erase_blocks);
+  static size_t GetMemoryForBlocks();
   bool StoreBlock(JitBlock* block);
   bool MoveCode(std::span<u32> code, const u8* old_begin, const u8* new_begin,
                 size_t table_index) const;
@@ -1291,9 +1292,6 @@ private:
   // may look at the time, or change how long the slice lasts, needs the downcount.
   void EmitCall(const void* function);
   void EmitTimedCall(const void* function);
-  // Tells the MMU which instruction it works for: where that may turn out to be a wrong address.
-  // Uses R12.
-  void EmitPCForMessages(u32 pc);
   bool IsFPUOn() const;
   void EmitFPUUnavailable(u32 pc, u32 cycles);  // ends the block
   void WriteCheckBreakpoint(u32 address);
@@ -1481,8 +1479,8 @@ private:
 
   // Loads leave the value in dest. byte_reverse is for lwbrx and lhbrx.
   void EmitLoad(const Address& address, u32 size, bool sign_extend, bool byte_reverse, Reg dest);
-  void EmitReadCall(u32 size, bool sign_extend, bool byte_reverse, Reg dest, const KeptRegs& kept,
-                    std::optional<u32> pc = {});
+  void EmitReadCall(u32 size, bool sign_extend, bool byte_reverse, Reg dest, const KeptRegs& kept);
+  void EmitReadResult(u32 size, bool sign_extend, bool byte_reverse, Reg dest);
 
   struct StoreValue
   {
@@ -1494,8 +1492,13 @@ private:
   StoreValue ReadStoreValue(u32 guest, u32 size, bool byte_reverse);
   Reg EmitStoreOperand(const StoreValue& value, u32 size);
   void EmitStore(const Address& address, u32 size, const StoreValue& value);
-  void EmitWriteCall(const StoreValue& value, u32 size, const KeptRegs& kept,
-                     std::optional<u32> pc = {});
+  void EmitWriteValue(const StoreValue& value, u32 size);
+  void EmitWriteCall(const StoreValue& value, u32 size, const KeptRegs& kept);
+
+  // For far code: the way to what isn't in RAM, which all blocks share.
+  void GenerateSlowAccesses();
+  void EmitSlowAccess(const u8* routine, const KeptRegs& kept, u32 pc);
+  const u8* GetSlowWrite(u32 index) const;
 
   // For an lwz or stw: the index of a later one that may just as well be done now, and does the
   // same for the guest register and the word next to this one's. -1 if there's none.
@@ -1511,7 +1514,6 @@ private:
   void FinishGatherPipeWrite(Reg pointer, u32 bytes);
   // The same in the far code of a store whose address turned out to be the gather pipe's, with
   // EmitReadGatherPipePointer first. Goes on at done.
-  void FinishFarGatherPipeWrite(Reg pointer, const KeptRegs& kept, const u8* done);
   int UseGatherPipeBase();
   Reg EmitReadGatherPipePointer(int pipe_base, Reg scratch);
   void EmitCompareWithBatch(Arm11Gen::Reg pointer);
@@ -1585,7 +1587,8 @@ private:
   HostAccess PrepareFloatAccess(const Address& address, FPSize size);
   // A word goes to the register's high half.
   void EmitFloatLoad(const Address& address, FPSize size, u32 dreg);
-  void EmitFloatReadCall(FPSize size, u32 dreg, const KeptRegs& kept, std::optional<u32> pc = {});
+  void EmitFloatReadCall(FPSize size, u32 dreg, const KeptRegs& kept);
+  void EmitFloatReadResult(FPSize size, u32 dreg);
   // What a store writes: two S registers for TwoWords, else only the first counts (for DoubleWord
   // either half of the D register).
   struct FloatValue
@@ -1595,8 +1598,8 @@ private:
   };
   void EmitFloatStore(const Address& address, FPSize size, const FloatValue& value);
   void EmitFloatToRegs(FPSize size, const FloatValue& value);  // R2, and R3 for the second word
-  void EmitFloatWriteCall(FPSize size, const FloatValue& value, const KeptRegs& kept,
-                          std::optional<u32> pc = {});
+  void EmitFloatWriteValue(FPSize size, const FloatValue& value);
+  void EmitFloatWriteCall(FPSize size, const FloatValue& value, const KeptRegs& kept);
   void EmitFloatAppend(Reg pointer, FPSize size, const FloatValue& value);
   // How a double that isn't a single's value becomes one: as stfs does it, as psq_st does it, or
   // rounded, for psq_st with integers.
@@ -1883,6 +1886,10 @@ private:
   const u8* m_dispatcher_exit = nullptr;     // back to C++
   const u8* m_speculation_failed = nullptr;  // called with BL in front of a SpeculationExit
   const u8* m_send_gather_pipe = nullptr;    // called with BL when a block is left; keeps R0
+  // See GenerateSlowAccesses(): for 8, 16, 32 and 64 bits.
+  std::array<const u8*, 4> m_slow_reads{};
+  std::array<const u8*, 4> m_slow_writes{};
+  std::array<const u8*, 4> m_slow_writes_to_pipe{};  // if the address may be the gather pipe's
   const u8* m_return_from_exception = nullptr;  // called with BL at the address in R0
   const u8* m_read_cr = nullptr;                // called with BL; R0 = the CR
   // Where a block's check goes if it fails: called with BL in front of a FormatCheck.

@@ -515,6 +515,7 @@ void JitArm11::GenerateAsmRoutines()
 
   GenerateReturnFromException();
   GenerateReadCR();
+  GenerateSlowAccesses();
 
   // The FPRs don't have the formats that the block is compiled for. Called with BL, after which
   // there is a FormatCheck, with nothing in the registers yet.
@@ -1517,12 +1518,6 @@ void JitArm11::EmitTimedCall(const void* function)
   QuickCall(function);
   LDR(DOWNCOUNT_REG, PPC_REG, PPCSTATE_OFF(downcount));
   SETEND(true);
-}
-
-void JitArm11::EmitPCForMessages(u32 pc)
-{
-  MOVI2R(R12, Common::swap32(pc));
-  STR(R12, PPC_REG, PPCSTATE_OFF(pc));
 }
 
 void JitArm11::BeginCall(const KeptRegs& kept)

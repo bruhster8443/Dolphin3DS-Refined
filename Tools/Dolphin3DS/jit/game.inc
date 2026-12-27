@@ -818,6 +818,9 @@ static int CompileMain(int argc, char** argv)
   HarnessAccess::Prepare(*g_jit);
   auto& cache = HarnessAccess::Blocks(*g_jit);
   std::vector<u32> normal = program.entries;
+  if (getenv("ANYWHERE"))  // the most code that there can be
+    for (const u32 address : program.known)
+      HarnessAccess::SetAnywhere(*g_jit, address);
   std::set<u32> seen(normal.begin(), normal.end());
   for (size_t i = 0; i < normal.size(); ++i)
   {

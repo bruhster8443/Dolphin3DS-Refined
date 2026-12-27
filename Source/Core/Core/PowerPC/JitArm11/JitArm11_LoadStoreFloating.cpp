@@ -81,15 +81,19 @@ JitArm11::HostAccess JitArm11::PrepareFloatAccess(const Address& address, FPSize
 // high half of its D register, too.
 
 // Calls the MMU for the address in R1.
-void JitArm11::EmitFloatReadCall(FPSize size, u32 dreg, const KeptRegs& kept, std::optional<u32> pc)
+void JitArm11::EmitFloatReadCall(FPSize size, u32 dreg, const KeptRegs& kept)
 {
   BeginCall(kept);
-  if (pc)
-    EmitPCForMessages(*pc);
   LDR(R0, PPC_REG, CTX_OFF(mmu));
   EmitTimedCall(size == FPSize::Word ? reinterpret_cast<const void*>(&ReadU32Helper) :
                                        reinterpret_cast<const void*>(&ReadU64Helper));
   EndCall(kept);
+  EmitFloatReadResult(size, dreg);
+}
+
+// What the MMU has returned in R0 and R1.
+void JitArm11::EmitFloatReadResult(FPSize size, u32 dreg)
+{
   if (size == FPSize::Word)
     VMOV_R_to_S(HalfReg(dreg, 0), R0);
   else
@@ -148,7 +152,8 @@ void JitArm11::EmitFloatLoad(const Address& address, FPSize size, u32 dreg)
   AddFarCode(not_ram, [this, guest_address, size, dreg, kept = GetKeptRegs(), pc = js.compilerPC,
                        done = MarkReturnPoint()] {
     MOV(R1, Op(guest_address));
-    EmitFloatReadCall(size, dreg, kept, pc);
+    EmitSlowAccess(m_slow_reads[size == FPSize::Word ? 2 : 3], kept, pc);
+    EmitFloatReadResult(size, dreg);
     B(done);
   });
 }
@@ -274,9 +279,9 @@ void JitArm11::EmitFloatToRegs(FPSize size, const FloatValue& value)
     VMOV_S_to_R(R3, value.second);
 }
 
-// Calls the MMU for the address in R1.
-void JitArm11::EmitFloatWriteCall(FPSize size, const FloatValue& value, const KeptRegs& kept,
-                                  std::optional<u32> pc)
+// Puts the value where the MMU needs it. The address is in R1, and in R2 after this if the value is
+// just a word.
+void JitArm11::EmitFloatWriteValue(FPSize size, const FloatValue& value)
 {
   if (size == FPSize::Word)
   {
@@ -293,9 +298,13 @@ void JitArm11::EmitFloatWriteCall(FPSize size, const FloatValue& value, const Ke
   {
     VMOV_D_to_RR(R2, R3, value.first / 2);
   }
+}
+
+// Calls the MMU for the address in R1.
+void JitArm11::EmitFloatWriteCall(FPSize size, const FloatValue& value, const KeptRegs& kept)
+{
+  EmitFloatWriteValue(size, value);
   BeginCall(kept);
-  if (pc)
-    EmitPCForMessages(*pc);
   LDR(R0, PPC_REG, CTX_OFF(mmu));
   EmitTimedCall(size == FPSize::Word ? reinterpret_cast<const void*>(&WriteU32Helper) :
                                        reinterpret_cast<const void*>(&WriteU64Helper));
@@ -369,18 +378,9 @@ void JitArm11::EmitFloatStore(const Address& address, FPSize size, const FloatVa
   store_words(R1, 0);
   AddFarCode(not_ram, [this, guest_address, size, value, kept = GetKeptRegs(), pc = js.compilerPC,
                        done = MarkReturnPoint()] {
-    if (IsGatherPipe(GATHER_PIPE_ADDRESS))
-    {
-      SUB(R1, guest_address, Operand2::Imm(GATHER_PIPE_ADDRESS & 0xFFFF0000));
-      CMP(R1, Operand2::Imm(GATHER_PIPE_ADDRESS & 0x0000FFFF));
-      const FixupBranch other = B(CC_NE);
-      const Reg pointer = EmitReadGatherPipePointer(kept.pipe_base, R1);
-      EmitFloatAppend(pointer, size, value);
-      FinishFarGatherPipeWrite(pointer, kept, done);
-      SetJumpTarget(other);
-    }
     MOV(R1, Op(guest_address));
-    EmitFloatWriteCall(size, value, kept, pc);
+    EmitFloatWriteValue(size, value);
+    EmitSlowAccess(GetSlowWrite(size == FPSize::Word ? 2 : 3), kept, pc);
     B(done);
   });
 }

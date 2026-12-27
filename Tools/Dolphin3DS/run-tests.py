@@ -34,6 +34,11 @@ JIT_SETTINGS = {
     "first-runs": {"FIRSTRUNS": "1", "TIERS": "1", "ABI": "1", "IRQ": "2503"},
     # So little room for code that blocks make room for others all the time, and come back.
     "little-room": {"REGION": "0x20000", "TIERS": "1", "HISTORY": "100", "ABI": "1"},
+    # All loads and stores go the way of those that aren't in RAM.
+    "slow-paths": {"SLOWPATHS": "1", "ABI": "1"},
+    # As "little-room", but memory gets short again and again, and what's free is mostly in the heap.
+    "little-memory": {"REGION": "0x20000", "TIERS": "1", "HISTORY": "100", "ABI": "1",
+                      "FREE": "0x600000", "FREEHEAP": "0x1000000", "SHORTAGES": "5"},
 }
 
 # What there's more of in random programs, in percent: accesses to arrays and loops with pointers,

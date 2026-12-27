@@ -75,10 +75,15 @@ make guest-programs   # the PowerPC programs that the JIT has to run
 | `nand` | The emulated Wii's files: made-up Wiis with random requests, each started several times. All has to be as it was before, also the owners and the order of the files, which another thread writes to the SD card later |
 | `start` | The 3DS build from its first instruction to the list of games, through what it does before the first Wii game starts, and out again, with stand-ins for the parts of the 3DS's system that it uses: threads on four cores, memory, time and files. The SD card is empty, used, slow, damaged, write-protected, full, or stops answering. The app has to get to the list in time, and with few requests to the SD card. Until then, something has to move on the screen, and if it takes long, the app has to say what it's waiting for |
 
-The JIT's tests run in six ways: as `usual`, with `interrupts` at odd times, with `hot-blocks` that are
+The JIT's tests run in nine ways: as `usual`, with `interrupts` at odd times, with `hot-blocks` that are
 compiled again along the usual path, as `compatible`, like the app's `JIT, compatible`, with `sessions`: the
-programs run again with the compiled code that the JIT has kept in a file, and with `first-runs`: as on a
-3DS, the interpreter runs each piece of code a few times before it gets compiled along the way that it took.
+programs run again with the compiled code that the JIT has kept in a file, with `first-runs`: as on a 3DS,
+the interpreter runs each piece of code a few times before it gets compiled along the way that it took, with
+`little-room` for compiled code, with `little-memory` on top of that, and with `slow-paths`: loads and stores
+go the way of those that aren't in RAM.
+
+"Fast square root" has a test of its own, which needs the function's 146 instructions from a game's log, one
+per line: `ABI=0 NATIVE_SQRT=1 bin/jit sqrt FILE`.
 
 ## When a test fails
 
@@ -138,6 +143,8 @@ REPORT=report.txt TIERS=1 JITONLY=1 MAX=60000000 bin/jit guest-programs/game/gam
 # How long the JIT itself takes: it compiles all blocks of a real game 5 times. The checksums say
 # whether another version of it makes the same code, and CODE=file writes that.
 time bin/jit compile 5 dolphin.log
+# The same if each load and store may go anywhere, for which there's the most code
+ANYWHERE=1 bin/jit compile 5 dolphin.log
 # Reading the controls
 bin/control-cost
 # How long made-up games wait for a model of an SD card, compared to reading only what they ask for

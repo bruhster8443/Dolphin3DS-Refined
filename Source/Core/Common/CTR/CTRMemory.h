@@ -18,6 +18,9 @@ bool FreeLargeBlock(void* ptr);
 
 // Bytes of application memory the kernel can still hand out.
 std::size_t GetFreeAppMemory();
+// Bytes that the heap has taken from it, but nobody uses. They're in many pieces. This looks at each
+// of them, which can take some milliseconds.
+std::size_t GetFreeHeapMemory();
 // Whether the heap has a free piece of this size, or can still grow for it.
 inline bool HasHeapSpace(std::size_t size)
 {

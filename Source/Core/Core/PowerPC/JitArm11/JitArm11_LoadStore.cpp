@@ -446,20 +446,120 @@ FixupBranch JitArm11::EmitBranchIfNotRam(Reg guest_address)
   return B(CC_EQ);
 }
 
+// --- What's not in RAM ---
+//
+// Code for addresses that may be anywhere needs a way through the MMU, or to the gather pipe, for
+// each load and store. It hardly ever runs, but if all blocks had it, they'd be several times as
+// long, and fewer of them would fit into the code region. So there's one copy for all of them.
+
+// These come after the code that all blocks use. They're called with BL, with the word for
+// PowerPCState::pc in R0. All but R0-R3, r12 and lr is kept. As for the functions in C++, the
+// caller saves the base registers, and what's in one of them of the gather pipe.
+//   Reads: the address is in R1. The value comes back in R0, and the second word of 64 bits in R1.
+//   Writes: the value is in R1 and the address in R2. For 64 bits, the address is in R1, the first
+//   word in R3 and the second one in R2.
+void JitArm11::GenerateSlowAccesses()
+{
+  constexpr u32 KEPT_FPRS = FIRST_KEPT_FPR - FPR_CACHE_FIRST;
+  constexpr u32 R12_BIT = 1U << 12;
+  constexpr u32 LR_BIT = 1U << 14;
+  constexpr u32 PC_BIT = 1U << 15;
+  const auto call = [this](const s32 object, const void* function) {
+    PUSH(R12_BIT | LR_BIT);
+    VPUSH(FPR_CACHE_FIRST, KEPT_FPRS);
+    LDR(R0, PPC_REG, object);
+    EmitTimedCall(function);
+    VPOP(FPR_CACHE_FIRST, KEPT_FPRS);
+    POP(R12_BIT | PC_BIT);
+  };
+
+  static constexpr std::array READS = {&ReadU8Helper, &ReadU16Helper, &ReadU32Helper};
+  static constexpr std::array WRITES = {&WriteU8Helper, &WriteU16Helper, &WriteU32Helper};
+  for (u32 i = 0; i < m_slow_reads.size(); ++i)
+  {
+    m_slow_reads[i] = GetCodePtr();
+    STR(R0, PPC_REG, PPCSTATE_OFF(pc));
+    call(CTX_OFF(mmu), i < READS.size() ? reinterpret_cast<const void*>(READS[i]) :
+                                          reinterpret_cast<const void*>(&ReadU64Helper));
+  }
+
+  for (u32 i = 0; i < m_slow_writes.size(); ++i)
+  {
+    const bool is_pair = i >= WRITES.size();
+    const Reg address = is_pair ? R1 : R2;
+    m_slow_writes_to_pipe[i] = GetCodePtr();
+    SUB(R12, address, Operand2::Imm(GATHER_PIPE_ADDRESS & 0xFFFF0000));
+    CMP(R12, Operand2::Imm(GATHER_PIPE_ADDRESS & 0x0000FFFF));
+    const FixupBranch other = B(CC_NE);
+    LDR(R12, PPC_REG, PPCSTATE_OFF(gather_pipe_ptr));
+    if (is_pair)
+    {
+      STR(R3, R12, 4, Indexing::Post);
+      STR(R2, R12, 4, Indexing::Post);
+    }
+    else if (i == 2)
+    {
+      STR(R1, R12, 4, Indexing::Post);
+    }
+    else if (i == 1)
+    {
+      STRH(R1, R12, 2, Indexing::Post);
+    }
+    else
+    {
+      STRB(R1, R12, 1, Indexing::Post);
+    }
+    STR(R12, PPC_REG, PPCSTATE_OFF(gather_pipe_ptr));
+    EmitCompareWithBatch(R12);
+    BX(LR, CC_LO);
+    call(CTX_OFF(gpfifo), reinterpret_cast<const void*>(&GPFifo::FastCheckGatherPipe));
+
+    SetJumpTarget(other);
+    m_slow_writes[i] = GetCodePtr();
+    STR(R0, PPC_REG, PPCSTATE_OFF(pc));
+    call(CTX_OFF(mmu), is_pair ? reinterpret_cast<const void*>(&WriteU64Helper) :
+                                 reinterpret_cast<const void*>(WRITES[i]));
+  }
+}
+
+// Calls one of these. What it needs is in the registers already, except for the word in R0.
+void JitArm11::EmitSlowAccess(const u8* routine, const KeptRegs& kept, u32 pc)
+{
+  LDR(R0, PC, 0);  // the word after the branch
+  const FixupBranch skip = B();
+  Write32(pc);
+  SetJumpTarget(skip);
+  // The routine keeps the FPRs itself.
+  KeptRegs others = kept;
+  others.fpr_count = 0;
+  BeginCall(others);
+  BL(routine);
+  EndCall(others);
+}
+
+const u8* JitArm11::GetSlowWrite(u32 index) const
+{
+  return IsGatherPipe(GATHER_PIPE_ADDRESS) ? m_slow_writes_to_pipe[index] : m_slow_writes[index];
+}
+
 // --- Loads ---
 
 // Calls the MMU for the address in R1.
 void JitArm11::EmitReadCall(u32 size, bool sign_extend, bool byte_reverse, Reg dest,
-                            const KeptRegs& kept, std::optional<u32> pc)
+                            const KeptRegs& kept)
 {
   BeginCall(kept);
-  if (pc)
-    EmitPCForMessages(*pc);
   LDR(R0, PPC_REG, CTX_OFF(mmu));
   EmitTimedCall(size == 8  ? reinterpret_cast<const void*>(&ReadU8Helper) :
                 size == 16 ? reinterpret_cast<const void*>(&ReadU16Helper) :
                              reinterpret_cast<const void*>(&ReadU32Helper));
   EndCall(kept);
+  EmitReadResult(size, sign_extend, byte_reverse, dest);
+}
+
+// What the MMU has returned in R0.
+void JitArm11::EmitReadResult(u32 size, bool sign_extend, bool byte_reverse, Reg dest)
+{
   if (size == 32 && byte_reverse)
     REV(dest, R0);
   else if (size == 16 && byte_reverse)
@@ -555,7 +655,8 @@ void JitArm11::EmitLoad(const Address& address, u32 size, bool sign_extend, bool
   AddFarCode(not_ram, [this, guest_address, size, sign_extend, byte_reverse, dest,
                        kept = GetKeptRegs(), pc = js.compilerPC, done = MarkReturnPoint()] {
     MOV(R1, Op(guest_address));
-    EmitReadCall(size, sign_extend, byte_reverse, dest, kept, pc);
+    EmitSlowAccess(m_slow_reads[size / 16], kept, pc);
+    EmitReadResult(size, sign_extend, byte_reverse, dest);
     B(done);
   });
 }
@@ -610,9 +711,8 @@ Reg JitArm11::EmitStoreOperand(const StoreValue& value, u32 size)
   return R3;
 }
 
-// Calls the MMU for the address in R3.
-void JitArm11::EmitWriteCall(const StoreValue& value, u32 size, const KeptRegs& kept,
-                             std::optional<u32> pc)
+// R1 = the value, for the MMU.
+void JitArm11::EmitWriteValue(const StoreValue& value, u32 size)
 {
   // For halfwords and bytes the MMU gets the whole register too: writes to uncached memory leave
   // more of it there.
@@ -633,10 +733,14 @@ void JitArm11::EmitWriteCall(const StoreValue& value, u32 size, const KeptRegs& 
     REV16(R1, value.reg);
     PKHBT(R1, R1, value.reg, 0);
   }
+}
+
+// Calls the MMU for the address in R3.
+void JitArm11::EmitWriteCall(const StoreValue& value, u32 size, const KeptRegs& kept)
+{
+  EmitWriteValue(value, size);
   MOV(R2, Op(R3));
   BeginCall(kept);
-  if (pc)
-    EmitPCForMessages(*pc);
   LDR(R0, PPC_REG, CTX_OFF(mmu));
   EmitTimedCall(size == 8  ? reinterpret_cast<const void*>(&WriteU8Helper) :
                 size == 16 ? reinterpret_cast<const void*>(&WriteU16Helper) :
@@ -720,18 +824,9 @@ void JitArm11::EmitStore(const Address& address, u32 size, const StoreValue& val
   store(reg, R1, guest_address);
   AddFarCode(not_ram, [this, guest_address, size, value, kept = GetKeptRegs(), pc = js.compilerPC,
                        done = MarkReturnPoint()] {
-    if (IsGatherPipe(GATHER_PIPE_ADDRESS))
-    {
-      SUB(R1, guest_address, Operand2::Imm(GATHER_PIPE_ADDRESS & 0xFFFF0000));
-      CMP(R1, Operand2::Imm(GATHER_PIPE_ADDRESS & 0x0000FFFF));
-      const FixupBranch other = B(CC_NE);
-      const Reg pointer = EmitReadGatherPipePointer(kept.pipe_base, R1);
-      EmitAppend(pointer, value, size);
-      FinishFarGatherPipeWrite(pointer, kept, done);
-      SetJumpTarget(other);
-    }
-    MOV(R3, Op(guest_address));
-    EmitWriteCall(value, size, kept, pc);
+    EmitWriteValue(value, size);
+    MOV(R2, Op(guest_address));
+    EmitSlowAccess(GetSlowWrite(size / 16), kept, pc);
     B(done);
   });
 }
@@ -786,16 +881,6 @@ void JitArm11::FinishGatherPipeWrite(Reg pointer, u32 bytes)
     return;
   EmitGatherPipeCheck();
   m_regs.pipe_unchecked = 0;
-}
-
-void JitArm11::FinishFarGatherPipeWrite(Reg pointer, const KeptRegs& kept, const u8* done)
-{
-  // The main path doesn't know about this: the pointer has to be right in both places.
-  STR(pointer, PPC_REG, PPCSTATE_OFF(gather_pipe_ptr));
-  EmitCompareWithBatch(pointer);
-  B(done, CC_LO);
-  EmitGatherPipeCall(kept);
-  B(done);
 }
 
 void JitArm11::EmitAppend(Reg pointer, const StoreValue& value, u32 size)

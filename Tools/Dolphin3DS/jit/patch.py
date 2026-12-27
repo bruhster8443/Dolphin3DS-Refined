@@ -47,9 +47,22 @@ def patch_jit_header(source):
         "return m_hot_blocks.contains(address);",
         "return g_all_hot || m_hot_blocks.contains(address);",
     )
+    # With SLOWPATHS=1, no load or store is compiled for one part of the RAM.
+    source.replace(
+        "std::unordered_map<u32, Target> m_access_targets;",
+        "struct AccessTargets : std::unordered_map<u32, Target>\n"
+        "  {\n"
+        "    iterator find(u32 address)\n"
+        "    {\n"
+        "      if (g_slow_paths)\n"
+        "        return try_emplace(address, Target::Anywhere).first;\n"
+        "      return std::unordered_map<u32, Target>::find(address);\n"
+        "    }\n"
+        "  } m_access_targets;",
+    )
     source.replace(
         "\nclass JitArm11;\n",
-        "\nextern bool g_all_hot;\n"
+        "\nextern bool g_all_hot;\nextern bool g_slow_paths;\n"
         "void ArmSimEnterCode(const u8* code, void* context, const u8* entry);\n"
         "struct HarnessAccess;\n"
         "class JitArm11;\n",

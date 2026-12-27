@@ -30,3 +30,5 @@ extern double g_us_per_tick;
 constexpr size_t MUCH_FREE_MEMORY = 100 << 20;
 constexpr size_t LITTLE_FREE_MEMORY = 4 << 20;
 extern size_t g_free_memory;
+extern size_t g_free_heap_memory;
+extern u32 g_memory_shortages;  // every so many looks at it, hardly any memory is free

@@ -43,6 +43,10 @@ constexpr u32 LINE_SIZE = 32;
 // use have to go.
 constexpr size_t MIN_FREE_MEMORY = 8 * 1024 * 1024;
 constexpr u32 BLOCKS_PER_MEMORY_CHECK = 64;
+// The heap never gives back what it has taken from the system. So after a while, most of the free
+// memory may be there: then this much is enough outside of it. Finding that out takes longer.
+constexpr size_t MIN_FREE_OUTSIDE_OF_HEAP = 4 * 1024 * 1024;
+constexpr u32 BLOCKS_PER_HEAP_CHECK = 512;
 constexpr size_t MAX_KNOWN_ASSUMPTIONS = 256;
 // How often a kept block is looked for during the first runs. (The code may still be another one.)
 constexpr u32 RUNS_PER_LOOK = 8;
@@ -121,14 +125,25 @@ bool JitArm11::CanBeKept(const JitBlock& block) const
          !HasFunctionCheck(block);
 }
 
+// How much memory is free, as far as blocks can use it.
+size_t JitArm11::GetMemoryForBlocks()
+{
+  const size_t outside = Common::CTR::GetFreeAppMemory();
+  if (outside >= 2 * MIN_FREE_MEMORY || outside < MIN_FREE_OUTSIDE_OF_HEAP)
+    return outside;
+  // (Some of the pieces are too small for anything.)
+  return outside + Common::CTR::GetFreeHeapMemory() / 4 * 3;
+}
+
 bool JitArm11::KeepBlock(JitBlock* block)
 {
   if (!block->can_be_kept)
     return false;
   if (m_blocks_until_memory_check-- == 0)
   {
-    m_blocks_until_memory_check = BLOCKS_PER_MEMORY_CHECK - 1;
-    m_has_memory_for_kept_blocks = Common::CTR::GetFreeAppMemory() >= MIN_FREE_MEMORY;
+    const bool is_short = Common::CTR::GetFreeAppMemory() < MIN_FREE_MEMORY;
+    m_blocks_until_memory_check = (is_short ? BLOCKS_PER_HEAP_CHECK : BLOCKS_PER_MEMORY_CHECK) - 1;
+    m_has_memory_for_kept_blocks = !is_short || GetMemoryForBlocks() >= MIN_FREE_MEMORY;
     if (!m_has_memory_for_kept_blocks)
       EraseKeptBlocks();
   }

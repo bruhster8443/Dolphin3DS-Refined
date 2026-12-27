@@ -58,7 +58,8 @@ this readme is mostly upstream's.
 - Screen size: 4:3 or stretched
 - Audio on or off
 - VI Skip (off by default; games may freeze)
-- Fast square root (off by default; same results, meant as a small speed-up in some games)
+- Fast square root (off by default; same results). For games that calculate square roots with the C library,
+  such as Wii Sports
 - Reset to defaults
 
 ### Controller options
@@ -72,7 +73,8 @@ this readme is mostly upstream's.
 ### Speed and fixes
 
 - Compiled blocks that have to make room for others are kept in ordinary memory, so they needn't be
-  compiled again
+  compiled again, also when memory gets short
+- Compiled code takes less room where a Wii game uses both of the console's memories
 - Fixes for pictures that a game only draws once, and for a hang when the game runs ahead of the video core
 - Fixes for an out-of-bounds read in the software renderer's output, and for the error screen being painted
   over

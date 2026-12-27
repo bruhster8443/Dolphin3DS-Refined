@@ -330,7 +330,14 @@ bool FreeLargeBlock(void*)
 }
 size_t GetFreeAppMemory()
 {
+  static u32 looks = 0;
+  if (g_memory_shortages != 0 && ++looks % g_memory_shortages == 0)
+    return 0x100000;
   return g_free_memory;
+}
+size_t GetFreeHeapMemory()
+{
+  return g_free_heap_memory;
 }
 }  // namespace Common::CTR
 

@@ -110,6 +110,12 @@ std::size_t GetFreeAppMemory()
 {
   return osGetMemRegionFree(MEMREGION_APPLICATION);
 }
+
+std::size_t GetFreeHeapMemory()
+{
+  return mallinfo().fordblks;
+}
+
 std::size_t GetLargeBlockTotal()
 {
   std::lock_guard lk(s_lock);

@@ -51,7 +51,7 @@ bool IsBranch(u32 word)
 void JitArm11::CreateStore()
 {
   m_wants_store = false;
-  const size_t free_memory = Common::CTR::GetFreeAppMemory();
+  const size_t free_memory = GetMemoryForBlocks();
   if (free_memory <= MIN_FREE_MEMORY)
     return;
   const size_t size =

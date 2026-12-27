@@ -177,6 +177,7 @@ void Common::CTR::BackgroundLog::Write(Common::Log::LogType, std::string text)
 }
 
 bool g_all_hot = !getenv("TIERS");
+bool g_slow_paths = getenv("SLOWPATHS");
 
 void ArmSimEnterCode(const u8* code, void* context, const u8* entry)
 {
@@ -338,6 +339,8 @@ std::string Common::CTR::CpuProfile::DescribeEvents(Core)
   return {};
 }
 
+static const std::array<PowerPC::BigEndian<u32>, PowerPC::BAT_PAGE_COUNT> g_no_pages{};
+
 struct HarnessAccess
 {
   static bool RunSquareRoot(JitArm11& j, s32 one_offset)
@@ -401,6 +404,11 @@ struct HarnessAccess
     j.m_branch_history = history;
     j.m_hot_blocks = hot_blocks;
   }
+  // As if this load or store had been seen with addresses in different parts of the memory.
+  static void SetAnywhere(JitArm11& j, u32 address)
+  {
+    j.m_access_targets[address] = JitArm11::Target::Anywhere;
+  }
   // What the JIT's own profile says about a block: its shares of the time and of the ticks, in %.
   static std::pair<double, double> GetProfile(JitArm11& j, u32 address)
   {
@@ -426,6 +434,10 @@ struct HarnessAccess
   {
     if constexpr (requires { j.m_interprets_first_runs; })
       j.m_interprets_first_runs = getenv("FIRSTRUNS") != nullptr;
+    // Nothing is in RAM, as far as the code knows that has to look: so it goes through the MMU.
+    if constexpr (requires { j.m_context.host_page_table; })
+      if (g_slow_paths)
+        j.m_context.host_page_table = g_no_pages.data();
   }
   // The way that a hot block would take if it was compiled now.
   static std::string DescribePath(JitArm11& j, u32 address)
@@ -1298,6 +1310,7 @@ static void InitSystem()
   g_ev_poll = system.GetCoreTiming().RegisterEvent("poll", PollEvent);
   g_ev_irq = system.GetCoreTiming().RegisterEvent("irq", IrqEvent);
   g_sim.readable.push_back(range(g_jit, sizeof(*g_jit), "JitArm11"));
+  g_sim.readable.push_back(range(&g_no_pages, sizeof(g_no_pages), "no pages"));
   std::apply(
       [&](auto&... reverb) {
         (g_sim.writable.push_back(range(&reverb, sizeof(reverb), "reverb")), ...);
@@ -2051,6 +2064,8 @@ static int TimeMain(int argc, char** argv)
 
 void (*g_flush_gpu)() = nullptr;
 size_t g_free_memory = MUCH_FREE_MEMORY;
+size_t g_free_heap_memory = 0;
+u32 g_memory_shortages = 0;
 #include "frames.inc"
 
 // With COUNTS=1: what became of the blocks.
@@ -2076,6 +2091,10 @@ int main(int argc, char** argv)
   setvbuf(stdout, nullptr, _IOLBF, 0);
   if (getenv("FREE"))  // memory: with less than 9 MiB, blocks that make room for others are gone
     g_free_memory = strtoul(getenv("FREE"), nullptr, 0);
+  if (getenv("FREEHEAP"))  // what the heap has of it
+    g_free_heap_memory = strtoul(getenv("FREEHEAP"), nullptr, 0);
+  if (getenv("SHORTAGES"))
+    g_memory_shortages = strtoul(getenv("SHORTAGES"), nullptr, 0);
   if (getenv("REGION"))
     g_region_size = strtoul(getenv("REGION"), nullptr, 0);
   g_sim.count_stalls = getenv("STALLS");
