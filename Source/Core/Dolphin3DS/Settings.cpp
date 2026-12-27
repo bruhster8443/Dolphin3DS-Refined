@@ -458,6 +458,16 @@ void SetVISkip(bool on)
   Config::SetBase(Config::GFX_HACK_VI_SKIP, on);
 }
 
+bool GetFastSquareRoot()
+{
+  return Config::Get(Config::MAIN_JIT_NATIVE_SQRT);
+}
+
+void SetFastSquareRoot(bool on)
+{
+  Config::SetBase(Config::MAIN_JIT_NATIVE_SQRT, on);
+}
+
 int GetCPUClock(bool wii)
 {
   const int percent = Config::Get(wii ? WII_CPU_CLOCK : GC_CPU_CLOCK);
@@ -690,6 +700,7 @@ void ResetToDefaults()
   SetFrameskip(FRAMESKIP_AUTO);
   SetStretched(false);
   SetVISkip(false);
+  SetFastSquareRoot(false);
   SetBottomScreen(true);
   Config::Save();
 }

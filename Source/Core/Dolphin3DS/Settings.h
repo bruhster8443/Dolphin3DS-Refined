@@ -119,6 +119,10 @@ void ApplyScreenSize();
 bool GetVISkip();
 void SetVISkip(bool on);
 
+// The JIT works out the square root that games bring along itself. Same answers, a bit faster.
+bool GetFastSquareRoot();
+void SetFastSquareRoot(bool on);
+
 // Whether the bottom screen shows the status while a game runs, or stays black.
 bool GetBottomScreen();
 void SetBottomScreen(bool on);

@@ -43,6 +43,7 @@ public:
     SCREEN_SIZE,  // 0 = 4:3, 1 = stretched
     VI_SKIP,      // 0 = off, 1 = on
     BOTTOM_SCREEN,  // while a game runs: 0 = black, 1 = shows the status
+    FAST_SQRT,      // 0 = off, 1 = on
     NUM_SETTINGS,
   };
 

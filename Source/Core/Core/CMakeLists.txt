@@ -725,6 +725,7 @@ elseif(NINTENDO_3DS)
     PowerPC/JitArm11/JitArm11_Integer.cpp
     PowerPC/JitArm11/JitArm11_KeptBlocks.cpp
     PowerPC/JitArm11/JitArm11_KnownLoops.cpp
+    PowerPC/JitArm11/JitArm11_NativeRoutines.cpp
     PowerPC/JitArm11/JitArm11_LastSteps.cpp
     PowerPC/JitArm11/JitArm11_LoadStore.cpp
     PowerPC/JitArm11/JitArm11_LoadStoreFloating.cpp

@@ -340,6 +340,17 @@ std::string Common::CTR::CpuProfile::DescribeEvents(Core)
 
 struct HarnessAccess
 {
+  static bool RunSquareRoot(JitArm11& j, s32 one_offset)
+  {
+    return JitArm11::RunSquareRoot(&j, one_offset) != 0;
+  }
+  static void RebuildHostPageTable(JitArm11& j) { j.RebuildHostPageTable(); }
+  static int CheckSquareRoot(JitArm11& j, u32 a)
+  {
+    return j.IsSquareRoot(a, UGeckoInstruction{0x9421ffe0}) + 2 * j.CanUseFastMemory() +
+           4 * j.IsFPUOn() + 8 * j.m_is_compatible + 16 * j.IsDebuggingEnabled();
+  }
+  static u32 GetNativeRuns(JitArm11& j) { return j.m_num_native_routines; }
   static const JitBlock* BlockAt(const u8* code)
   {
     return JitArm11::GetHeader((u8*)code - sizeof(JitArm11::BlockHeader))->block;
@@ -1246,6 +1257,8 @@ static void InitSystem()
   if (!getenv("ACC"))
     Config::SetCurrent(Config::MAIN_ACCURATE_FMADDS, false);
   Config::SetCurrent(Config::MAIN_JIT_CALLING_CONVENTION, g_abi);
+  if (getenv("NATIVE_SQRT"))
+    Config::SetCurrent(Config::MAIN_JIT_NATIVE_SQRT, true);
   if (getenv("COMPAT"))
     Config::SetCurrent(Config::MAIN_JIT_COMPATIBLE, true);
   const auto range = [](const void* begin, size_t size, const char* name) {
@@ -1797,6 +1810,7 @@ static int GameMain(int argc, char** argv);
 static int CompileMain(int argc, char** argv);
 static int FormatsMain(int argc, char** argv);
 static int LoopsMain(int argc, char** argv);
+static int SqrtMain(const char* path);
 static int OrderMain(int argc, char** argv);
 // A call of C++, with the state at the time.
 static void TraceCall(uint32_t target)
@@ -2138,6 +2152,12 @@ int main(int argc, char** argv)
     fflush(stdout);
     _exit(rc);
   }
+  if (argc > 2 && !strcmp(argv[1], "sqrt"))
+  {
+    const int rc = SqrtMain(argv[2]);
+    fflush(stdout);
+    _exit(rc);
+  }
   if (argc > 2 && !strcmp(argv[1], "formats"))
   {
     const int rc = FormatsMain(argc - 1, argv + 1);
@@ -2180,3 +2200,5 @@ int main(int argc, char** argv)
 #include "game.inc"
 #include "loops.inc"
 #include "order.inc"
+
+#include "sqrt.inc"

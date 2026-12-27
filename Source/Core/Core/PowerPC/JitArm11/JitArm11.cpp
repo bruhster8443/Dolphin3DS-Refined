@@ -265,6 +265,7 @@ bool JitArm11::Init()
   m_so_possible = false;
   m_clear_requested = false;
   m_is_compatible = Config::Get(Config::MAIN_JIT_COMPATIBLE);
+  m_native_sqrt = !m_is_compatible && Config::Get(Config::MAIN_JIT_NATIVE_SQRT);
   m_follows_convention = !m_is_compatible && Config::Get(Config::MAIN_JIT_CALLING_CONVENTION);
   m_live_after_return = LIVE_ALL;
   if (m_follows_convention)
@@ -277,6 +278,7 @@ bool JitArm11::Init()
   m_num_format_repairs = 0;
   m_num_format_changes = 0;
   m_num_known_loops = 0;
+  m_num_native_routines = 0;
   m_num_own_rounds = 0;
   m_gqr_failures.clear();
   m_samples.clear();
@@ -344,7 +346,8 @@ bool JitArm11::Init()
   analyzer.SetLoops(!m_is_compatible);
   analyzer.SetOwnLoops(m_is_compatible ? PPCAnalyst::PPCAnalyzer::IsOwnLoop{} :
                                          [this](u32 address, UGeckoInstruction first) {
-                                           return FindKnownLoop(address, first).has_value();
+                                           return IsSquareRoot(address, first) ||
+                                                  FindKnownLoop(address, first).has_value();
                                          });
   analyzer.SetRegisterUse(false);
 
@@ -1025,6 +1028,7 @@ bool JitArm11::DoJit(u32 address, JitBlock* b, u32 next_pc)
   }
   else
   {
+    CompileNativeRoutine();
     CompileKnownLoop();
     EmitLoopEntry();
   }

@@ -1244,6 +1244,11 @@ private:
   void CompileKnownLoop();
   static const LoopJobs::Job* PrepareKnownLoop(JitArm11* jit, u32 index);
 
+  // JitArm11_NativeRoutines.cpp
+  bool IsSquareRoot(u32 address, UGeckoInstruction first) const;
+  void CompileNativeRoutine();
+  static u32 RunSquareRoot(JitArm11* jit, s32 one_offset);
+
   // --- Block exits (JitArm11.cpp) ---
 
   // Block linking. A linkable exit is a NOP until its destination block exists, then
@@ -1794,6 +1799,7 @@ private:
   TableSearch m_table_search;
   // Since the last report: how often C++ got to look at one, and how many rounds that saved.
   u32 m_num_known_loops = 0;
+  u32 m_num_native_routines = 0;
   u32 m_num_own_rounds = 0;
 
   // GQRs the block has checked, and the values it's compiled for.
@@ -1835,6 +1841,7 @@ private:
   // Config::MAIN_JIT_COMPATIBLE: no hot blocks, loops, short skips or accesses without checks, and
   // nothing is taken for granted about calls and returns.
   bool m_is_compatible = false;
+  bool m_native_sqrt = false;
   LiveSet m_live_after_return = LIVE_ALL;
   // What more is needed after some of the return instructions, by their addresses.
   std::unordered_map<u32, LiveSet> m_more_after_return;

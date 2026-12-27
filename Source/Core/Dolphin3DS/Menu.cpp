@@ -121,6 +121,7 @@ void LoadSettings(MenuView* menu)
   menu->SetChoice(Menu::FRAMESKIP, Settings::GetFrameskip());
   menu->SetChoice(Menu::SCREEN_SIZE, Settings::GetStretched());
   menu->SetChoice(Menu::VI_SKIP, Settings::GetVISkip());
+  menu->SetChoice(Menu::FAST_SQRT, Settings::GetFastSquareRoot());
   menu->SetChoice(Menu::BOTTOM_SCREEN, Settings::GetBottomScreen());
   menu->SetControls(Settings::GetControls());
   menu->SetClock(0, Settings::GetCPUClock(false));
@@ -334,6 +335,9 @@ void SaveChange(const MenuView& menu)
     break;
   case Menu::VI_SKIP:
     Settings::SetVISkip(choice != 0);
+    break;
+  case Menu::FAST_SQRT:
+    Settings::SetFastSquareRoot(choice != 0);
     break;
   }
   Settings::Save();

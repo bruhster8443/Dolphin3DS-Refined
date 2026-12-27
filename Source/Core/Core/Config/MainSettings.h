@@ -59,6 +59,8 @@ extern const Info<bool> MAIN_JIT_FOLLOW_BRANCH;
 // Let JitArm11 rely on what the PowerPC EABI says about registers when a function returns.
 extern const Info<bool> MAIN_JIT_CALLING_CONVENTION;
 extern const Info<bool> MAIN_JIT_COMPATIBLE;
+// Let JitArm11 work out the C library's square root itself, with the same results.
+extern const Info<bool> MAIN_JIT_NATIVE_SQRT;
 #endif
 extern const Info<bool> MAIN_FASTMEM;
 extern const Info<bool> MAIN_PAGE_TABLE_FASTMEM;
