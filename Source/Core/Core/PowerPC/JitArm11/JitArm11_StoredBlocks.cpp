@@ -142,7 +142,6 @@ bool JitArm11::MoveCode(std::span<u32> code, const u8* old_begin, const u8* new_
                         size_t table_index) const
 {
   static_assert(sizeof(FormatCheck) == 4 * sizeof(u32));
-  static_assert(sizeof(SpeculationExit) == 4 * sizeof(u32));
   const auto begin = static_cast<s32>(reinterpret_cast<uintptr_t>(old_begin));
   const s32 end = begin + static_cast<s32>(code.size_bytes());
   const s32 distance = static_cast<s32>(reinterpret_cast<uintptr_t>(new_begin)) - begin;
@@ -170,8 +169,10 @@ bool JitArm11::MoveCode(std::span<u32> code, const u8* old_begin, const u8* new_
       return false;
     word = (word & 0xFF000000) | ((static_cast<u32>(new_offset) >> 2) & 0x00FFFFFF);
     // The data for these two comes right after the call.
-    if (is_target(target, m_repair_formats) || is_target(target, m_speculation_failed))
+    if (is_target(target, m_repair_formats))
       i += 4;
+    else if (is_target(target, m_speculation_failed))
+      i += SpeculationExit::GetSize(code[i + 1]);
   }
   return true;
 }

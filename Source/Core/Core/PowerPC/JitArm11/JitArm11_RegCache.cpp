@@ -921,14 +921,17 @@ std::optional<JitArm11::HostPlace> JitArm11::FindPlace(u32 guest, Target area) c
   if (const int index = FindBase(guest); index >= 0 && m_bases[index].area == area)
     return HostPlace{BASE_REGS[index], m_bases[index].offset, static_cast<int>(CACHE_SIZE) + index};
   const int home = m_regs.host[guest];
-  if (home < 0 || !IsRamArea(area))
+  if (home < 0 || area == Target::GatherPipe)
     return std::nullopt;
-  const bool has_globals =
-      area == Target::MEM1 && FindGlobals(guest, 0U - m_regs.offset[guest]).has_value();
-  if (const u32 offset = m_regs.offset[guest] + GetRamArea(area).host_offset;
-      has_globals || IsPlaceOffset(offset))
+  if (IsRamArea(area))
   {
-    return HostPlace{HOME_REGS[home], offset, home};
+    const bool has_globals =
+        area == Target::MEM1 && FindGlobals(guest, 0U - m_regs.offset[guest]).has_value();
+    if (const u32 offset = m_regs.offset[guest] + GetRamArea(area).host_offset;
+        has_globals || IsPlaceOffset(offset))
+    {
+      return HostPlace{HOME_REGS[home], offset, home};
+    }
   }
   // Or one that's near has it.
   for (u32 k = 0; k < m_bases.size(); ++k)
@@ -1014,6 +1017,29 @@ std::optional<JitArm11::HostPlace> JitArm11::TakePlace(u32 guest, Target area)
     AttachGuest(guest, static_cast<u32>(index), 0);
   }
   return convert() ? FindPlace(guest, area) : std::nullopt;
+}
+
+std::optional<JitArm11::HostPlace> JitArm11::TakePlaceAnywhere(u32 guest, bool* is_new)
+{
+  if (const auto place = FindPlace(guest, Target::Anywhere))
+    return place;
+  if (m_info->base_uses < 2 || FindBase(guest) >= 0)
+    return std::nullopt;
+  const int index = AllocateBase(guest);
+  if (index < 0)
+    return std::nullopt;
+  const Reg base = BASE_REGS[index];
+  const Reg reg = ReadGuest(guest, base);
+  LDR(R3, PPC_REG, CTX_OFF(host_page_table));
+  LSR(R1, reg, PowerPC::BAT_INDEX_SHIFT);
+  LDR(R1, R3, R1, 2);
+  CMP(R1, Operand2::Imm(0));
+  ADD(base, reg, Op(R1), CC_NE);
+  MOV(base, Operand2::Imm(NOWHERE), CC_EQ);
+  // (The guest register's value can't be had from this, as nobody knows how far away that is.)
+  m_bases[index] = {static_cast<s8>(guest), false, Target::Anywhere, 0};
+  *is_new = true;
+  return HostPlace{base, 0, static_cast<int>(CACHE_SIZE) + index};
 }
 
 void JitArm11::EmitRamCheck(Reg address, Target area, bool aligned, u32 access_pc)
@@ -1127,6 +1153,39 @@ void JitArm11::AddSpeculationExit(const SlowBranch& failed, Speculation speculat
              });
 }
 
+Common::SmallVector<u32, 4> JitArm11::SpeculationExit::Write() const
+{
+  const s32 to_resume = static_cast<s32>(resume_pc - pc) / 4;
+  const s32 to_block = static_cast<s32>(block_address - pc) / 4;
+  const u32 first = pc | static_cast<u32>(speculation);
+  Common::SmallVector<u32, 4> words;
+  if (cycles < (1U << 10) && to_resume >= -32 && to_resume < 32 && to_block >= -0x8000 &&
+      to_block < 0x8000)
+  {
+    words.push_back(first);
+    words.push_back((cycles << 22) | ((static_cast<u32>(to_resume) & 0x3F) << 16) |
+                    (static_cast<u32>(to_block) & 0xFFFF));
+    return words;
+  }
+  words.push_back(first | LONG_FORM);
+  words.push_back(block_address);
+  words.push_back(resume_pc);
+  words.push_back(cycles);
+  return words;
+}
+
+JitArm11::SpeculationExit JitArm11::SpeculationExit::Read(const u32* words)
+{
+  const u32 pc = words[0] & ~3U;
+  const Speculation speculation = static_cast<Speculation>(words[0] & 1);
+  if ((words[0] & LONG_FORM) != 0)
+    return {pc, words[1], words[2], words[3], speculation};
+  const s32 to_resume = static_cast<s32>(words[1] << 10) >> 26;
+  const s32 to_block = static_cast<s16>(words[1]);
+  return {pc, pc + static_cast<u32>(to_block * 4), pc + static_cast<u32>(to_resume * 4),
+          words[1] >> 22, speculation};
+}
+
 void JitArm11::EmitSpeculationExit(const RegState& regs, const Compares& compares,
                                    Speculation speculation, u32 pc, const ResumePoint& resume)
 {
@@ -1136,11 +1195,9 @@ void JitArm11::EmitSpeculationExit(const RegState& regs, const Compares& compare
   if ((m_ppc_state.feature_flags & FEATURE_FLAG_PERFMON) != 0 && cycles != 0)
     EmitSubtractCycles(std::exchange(cycles, 0));
   BL(m_speculation_failed);
-  static_assert(sizeof(SpeculationExit) == 4 * sizeof(u32));
-  Write32(pc);
-  Write32(js.blockStart);
-  Write32(resume.pc);
-  Write32((cycles << 8) | static_cast<u32>(speculation));
+  const SpeculationExit exit{pc, js.blockStart, resume.pc, cycles, speculation};
+  for (const u32 word : exit.Write())
+    Write32(word);
 }
 
 // A free base register, or the one needed last, if that's later than the guest register's. -1 if
@@ -1294,7 +1351,7 @@ JitArm11::Target JitArm11::FindTarget(UGeckoInstruction inst, u32 ra_value, u32 
 void JitArm11::OnSpeculationFailed(const SpeculationExit& exit)
 {
   constexpr size_t MAX_NOTES = 8192;
-  switch (static_cast<Speculation>(exit.cycles_and_speculation & 0xFF))
+  switch (exit.speculation)
   {
   case Speculation::Address:
   {
@@ -1307,8 +1364,10 @@ void JitArm11::OnSpeculationFailed(const SpeculationExit& exit)
       target = FindTarget(inst, m_ppc_state.gpr[inst.RA], m_ppc_state.gpr[inst.RB]);
     }
     // Code that works on objects in different places is compiled for any.
+    if (target == Target::Anywhere)
+      target = Target::Elsewhere;
     if (const auto [it, is_new] = m_access_targets.try_emplace(exit.pc, target); !is_new)
-      it->second = Target::Anywhere;
+      it->second = IsRamArea(it->second) && IsRamArea(target) ? Target::Anywhere : Target::Elsewhere;
     break;
   }
   case Speculation::GQR:

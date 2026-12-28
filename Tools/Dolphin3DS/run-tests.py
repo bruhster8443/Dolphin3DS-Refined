@@ -36,6 +36,9 @@ JIT_SETTINGS = {
     "little-room": {"REGION": "0x20000", "TIERS": "1", "HISTORY": "100", "ABI": "1"},
     # All loads and stores go the way of those that aren't in RAM.
     "slow-paths": {"SLOWPATHS": "1", "ABI": "1"},
+    # Pointers may lead to any part of the RAM, so their host addresses are looked up.
+    "anywhere": {"ANYWHERE": "1", "ABI": "1"},
+    "anywhere-loops": {"ANYWHERE": "1", "TIERS": "1", "HISTORY": "100", "IRQ": "1501"},
     # As "little-room", but memory gets short again and again, and what's free is mostly in the heap.
     "little-memory": {"REGION": "0x20000", "TIERS": "1", "HISTORY": "100", "ABI": "1",
                       "FREE": "0x600000", "FREEHEAP": "0x1000000", "SHORTAGES": "5"},

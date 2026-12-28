@@ -1106,7 +1106,10 @@ void JitArm11::AnalyzeBases()
     {
       const auto noted = m_access_targets.find(op.address);
       const bool is_noted = noted != m_access_targets.end();
-      info.target = is_noted ? noted->second : GuessTarget(op.inst, hints);
+      const bool goes_elsewhere = is_noted && noted->second == Target::Elsewhere;
+      info.target = goes_elsewhere ? Target::Anywhere :
+                    is_noted       ? noted->second :
+                                     GuessTarget(op.inst, hints);
       info.loads_double = GuessLoadsDouble(op.inst, hints);
       if (has_base)
       {
@@ -1126,6 +1129,7 @@ void JitArm11::AnalyzeBases()
         }
         if (IsRamArea(target) && NeedsAlignment(op.inst))
           base.aligned = true;
+        base.goes_elsewhere |= goes_elsewhere || info.target == Target::GatherPipe;
         info.base_region = region_of[ra];
         info.base_again = first_access_done[ra] == region_of[ra];
         first_access_done[ra] = region_of[ra];
@@ -1166,8 +1170,9 @@ void JitArm11::AnalyzeBases()
     }
     else if (info.base_region != 0)
     {
-      info.target = m_base_regions[info.base_region].target;
-      if (IsRamArea(info.target))
+      const BaseRegion& region = m_base_regions[info.base_region];
+      info.target = region.target;
+      if (IsRamArea(info.target) || (!region.goes_elsewhere && CanTrapAnywhere()))
         info.base_uses = ++uses[inst.RA];
     }
     else if (IsRamArea(info.target) && CanTrap(info.target) && !IsIndexedUpdate(inst) &&

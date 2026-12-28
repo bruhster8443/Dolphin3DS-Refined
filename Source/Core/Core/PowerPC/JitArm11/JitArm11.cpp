@@ -96,11 +96,6 @@ void SummaryOverflowHelper(JitArm11* jit)
   jit->OnSummaryOverflow();
 }
 
-void SpeculationFailedHelper(JitArm11* jit, const JitArm11::SpeculationExit* exit)
-{
-  jit->OnSpeculationFailed(*exit);
-}
-
 u32 RepairFormatsHelper(JitArm11* jit, const JitArm11::FormatCheck* check)
 {
   return jit->RepairFormats(*check) ? 1 : 0;
@@ -138,6 +133,13 @@ bool MayChangeAssumptions(UGeckoInstruction inst)
          spr == SPR_MMCR0 || spr == SPR_MMCR1 || spr == SPR_TL_W || spr == SPR_TU_W;
 }
 }  // namespace
+
+u64 JitArm11Helpers::SpeculationFailedHelper(JitArm11* jit, const u32* words)
+{
+  const auto exit = JitArm11::SpeculationExit::Read(words);
+  jit->OnSpeculationFailed(exit);
+  return (u64{exit.cycles} << 32) | exit.resume_pc;
+}
 
 void JitArm11CodeBlock::PoisonMemory()
 {
@@ -493,10 +495,8 @@ void JitArm11::GenerateAsmRoutines()
   LDR(R0, PPC_REG, CTX_OFF(jit));
   MOV(R1, Op(EXIT_REG));
   SETEND(false);
-  QuickCall(reinterpret_cast<const void*>(&SpeculationFailedHelper));
-  LDR(R1, EXIT_REG, offsetof(SpeculationExit, cycles_and_speculation));
-  LDR(R0, EXIT_REG, offsetof(SpeculationExit, resume_pc));
-  SUB(DOWNCOUNT_REG, DOWNCOUNT_REG, Operand2::Reg(R1, ST_LSR, 8));
+  QuickCall(reinterpret_cast<const void*>(&JitArm11Helpers::SpeculationFailedHelper));
+  SUB(DOWNCOUNT_REG, DOWNCOUNT_REG, Op(R1));
   MOV(LR, Op(EXIT_REG));
   B(store_pc);
 
@@ -822,6 +822,7 @@ void JitArm11::RebuildHostPageTable()
   set_area(Target::MEM2, 0x90000000, memory.GetExRamSize(), exram_size, exram);
   if (m_ram_areas != old_areas)
     m_clear_requested = true;
+  m_has_nowhere = m_catches_aborts && JitArm11Memory::IsUnmapped(0, 2 * NOWHERE);
 
   for (u32 i = 0; i < 8; ++i)
   {

@@ -110,6 +110,8 @@ void WriteU8Helper(PowerPC::MMU* mmu, u32 value, u32 address);
 void WriteU16Helper(PowerPC::MMU* mmu, u32 value, u32 address);
 void WriteU32Helper(PowerPC::MMU* mmu, u32 value, u32 address);
 u64 ReadU64Helper(PowerPC::MMU* mmu, u32 address);
+// Returns where the program goes on, and in the high word how many cycles it took until then.
+u64 SpeculationFailedHelper(JitArm11* jit, const u32* words);
 void WriteU64Helper(PowerPC::MMU* mmu, u32 address, u32 low, u32 high);
 // The interpreter's exact double to single conversion, for stfs of a double.
 u32 ConvertToSingleHelper(u32 low, u32 high);
@@ -249,13 +251,24 @@ public:
     Address,  // a load or store goes to a part of the RAM, or to the gather pipe
     GQR,      // a GQR has the value it had then
   };
-  // What generated code says when that wasn't so. This follows the call in the code.
+  // What generated code says when that wasn't so. This follows the call in the code, in one of two
+  // forms. As there's one for nearly each load and store, most take only two words:
+  //   pc + speculation
+  //   cycles << 22 | (resume_pc - pc) / 4 << 16 | (block_address - pc) / 4
+  // If something doesn't fit, it's four: pc + LONG_FORM + speculation, and the other three.
   struct SpeculationExit
   {
+    static constexpr u32 LONG_FORM = 2;
+
     u32 pc;  // the instruction that needs to be compiled differently
     u32 block_address;
-    u32 resume_pc;               // where the program goes on
-    u32 cycles_and_speculation;  // (the cycles until then) * 256 + speculation
+    u32 resume_pc;  // where the program goes on
+    u32 cycles;     // until then
+    Speculation speculation;
+
+    static SpeculationExit Read(const u32* words);
+    Common::SmallVector<u32, 4> Write() const;
+    static constexpr u32 GetSize(u32 first_word) { return (first_word & LONG_FORM) != 0 ? 4 : 2; }
   };
   // What a block's entry has checked, if the FPRs' formats are different. This follows a call in
   // the code, and is followed by the way back into the block.
@@ -469,6 +482,9 @@ private:
     MEM2,
     GatherPipe,
     Anywhere,
+    // Only in m_access_targets: also what isn't in RAM at all, or not a multiple of 4 where the VFP
+    // needs that. There's no use in looking the host address up once for several accesses.
+    Elsewhere,
   };
   // The parts of the RAM that the code reaches by adding a constant to the guest address.
   static constexpr u32 RAM_AREAS = 2;
@@ -1143,6 +1159,9 @@ private:
   // For the current instruction, which goes through the guest register: gets the host address into
   // a home register, if it's worth one.
   std::optional<HostPlace> TakePlace(u32 guest, Target area);
+  // The same for an address that may be in any part of the RAM. is_new: the next access through it
+  // finds out if it's there at all, so it has to be one with an access exit.
+  std::optional<HostPlace> TakePlaceAnywhere(u32 guest, bool* is_new);
   // Goes on only if the address is in that part of the RAM and (if aligned) a multiple of 4, by
   // leaving the block otherwise. access_pc: the access this is for. Changes R1.
   void EmitRamCheck(Reg address, Target area, bool aligned, u32 access_pc);
@@ -1197,6 +1216,14 @@ private:
   }
   // The next instruction in the main path is a load or store that may turn out to go somewhere
   // else. If it raises a data abort, the block is left there, like with AddSpeculationExit.
+  // The same for a base register whose host address was looked up while the code runs, for any part
+  // of the RAM. If the address isn't in RAM, it leads to NOWHERE instead, with no memory around.
+  bool CanTrapAnywhere() const
+  {
+    return m_may_trap && m_has_nowhere && GetRamArea(Target::MEM1).traps &&
+           (GetRamArea(Target::MEM2).size == 0 || GetRamArea(Target::MEM2).traps);
+  }
+  static constexpr u32 NOWHERE = 0x20000;
   void AddAccessExit();
   void EmitAccessExitTable(const u8* entry);  // after the far code, which has the exits
   // The index of the table's first word in the code of a block with this entry.
@@ -1669,6 +1696,7 @@ private:
   bool m_catches_aborts = false;
   bool m_has_pairs = false;  // LDRD and STRD can be used for any two words
   bool m_may_trap = false;   // for the current block
+  bool m_has_nowhere = false;
   // For the current block: guest registers may be some way from their home registers' values.
   bool m_is_lazy = false;
   // How far behind the instruction that raised a data abort the system says that it happened.
@@ -1681,6 +1709,7 @@ private:
     Target target = Target::Anywhere;
     bool is_guess = true;
     bool aligned = false;  // some need a multiple of 4: those of the VFP, lmw and stmw
+    bool goes_elsewhere = false;  // some don't go to the RAM
   };
   std::vector<BaseRegion> m_base_regions;
   LiveSet m_live_at_end;  // still needed after the block's last instruction

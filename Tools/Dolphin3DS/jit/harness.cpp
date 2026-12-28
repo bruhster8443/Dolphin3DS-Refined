@@ -178,6 +178,7 @@ void Common::CTR::BackgroundLog::Write(Common::Log::LogType, std::string text)
 
 bool g_all_hot = !getenv("TIERS");
 bool g_slow_paths = getenv("SLOWPATHS");
+bool g_anywhere = g_slow_paths || getenv("ANYWHERE");
 
 void ArmSimEnterCode(const u8* code, void* context, const u8* entry)
 {
@@ -1238,7 +1239,8 @@ static void InitSystem()
   g_sim.Init(g_region, g_region_size);
   g_sim.returns_64 = [](u32 t) {
     using namespace JitArm11Helpers;
-    return t == (u32)(uintptr_t)&ReadU64Helper || t == (u32)(uintptr_t)&ReciprocalPairHelper ||
+    return t == (u32)(uintptr_t)&ReadU64Helper ||
+           t == (u32)(uintptr_t)&SpeculationFailedHelper || t == (u32)(uintptr_t)&ReciprocalPairHelper ||
            t == (u32)(uintptr_t)&ReciprocalPairOfDoubleHelper ||
            t == (u32)(uintptr_t)&ReciprocalSquareRootHelper ||
            t == (u32)(uintptr_t)&ReciprocalSquareRootPairHelper ||

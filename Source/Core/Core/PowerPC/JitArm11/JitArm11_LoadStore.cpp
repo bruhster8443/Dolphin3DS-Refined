@@ -153,6 +153,7 @@ JitArm11::Address JitArm11::GetAddress(u32 ra, s32 offset, bool update, bool may
   Address address;
   address.offset = offset;
   address.step = update ? offset : 0;
+  bool is_anywhere = false;
 
   std::optional<HostPlace> place;
   if (ra == 0 || IsConstant(ra))
@@ -189,6 +190,20 @@ JitArm11::Address JitArm11::GetAddress(u32 ra, s32 offset, bool update, bool may
       place = HostPlace{.reg = R1, .offset = EmitBaseLookup(R1, ra, area)};
     SetFacts(ra, {area, GetFacts(ra).aligned || needs_alignment});
   }
+  else if (may_trap && m_info->base_uses != 0 && CanUseFastMemory() && CanTrapAnywhere())
+  {
+    bool is_new = false;
+    place = TakePlaceAnywhere(ra, &is_new);
+    if (place)
+    {
+      Facts facts = GetFacts(ra);
+      const bool needs_alignment = (offset & 3) == 0 && NeedsAlignment(js.op->inst);
+      address.trap = is_new || (needs_alignment && !facts.aligned);
+      facts.aligned |= needs_alignment;
+      SetFacts(ra, facts);
+      is_anywhere = true;
+    }
+  }
 
   if (!place)
   {
@@ -214,7 +229,7 @@ JitArm11::Address JitArm11::GetAddress(u32 ra, s32 offset, bool update, bool may
   address.home_offset = place->offset;
   address.aligned = (offset & 3) == 0 && GetFacts(ra).aligned;
   // In a loop, the register has to get to where the next round starts in any case.
-  if (address.home >= 0)
+  if (address.home >= 0 && !is_anywhere)
   {
     const s32 distance = GetDistanceToNextRound(ra, address.home);
     address.moves = update ? !m_is_lazy || IsLoopHome(ra, address.home) :
