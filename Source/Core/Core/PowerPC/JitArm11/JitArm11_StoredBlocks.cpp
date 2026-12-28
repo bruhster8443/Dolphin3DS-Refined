@@ -80,6 +80,17 @@ void JitArm11::FreeStore(bool erase_blocks)
   m_store = {};
 }
 
+size_t JitArm11::FreeStoredBlocks()
+{
+  const size_t size = m_store.size;
+  if (size == 0)
+    return 0;
+  FreeStore(true);
+  // As soon as there's enough memory again.
+  m_wants_store = true;
+  return size;
+}
+
 // Takes a block out of the code region, whether it's in use or not. Returns false if it's gone.
 bool JitArm11::StoreBlock(JitBlock* block)
 {

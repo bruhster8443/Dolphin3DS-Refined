@@ -159,7 +159,7 @@ bool Skipper::Update()
     return false;
 
   has_changed |= ApplyDoubts();
-  if (!m_reason_to_learn.empty())
+  if (!m_reason_to_learn.empty() && IsNearFrameEnd())
   {
     Learn(std::exchange(m_reason_to_learn, {}));
     return true;
@@ -303,7 +303,8 @@ void Skipper::MeasureFrames()
   m_ratio = m_reduced_frames.GetAverage() / std::max(m_full_frames.GetAverage(), 1.0f);
   m_full_frames = m_reduced_frames = {};
   s_percent = std::max(1 - m_ratio, 0.0f) * 100;
-  if (std::exchange(m_has_measured, true) || m_num_learned == 0)
+  // (If it has learned nothing, this isn't how good it gets.)
+  if (std::exchange(m_has_measured, true) || m_num_learned == 0 || m_has_learned_nothing)
     return;
 
   // Another look has to bring more than the seconds that it takes. In some games, there's little to
@@ -323,7 +324,7 @@ void Skipper::MeasureFrames()
                   m_ratio * 100, m_ratio_before * 100, m_plans_ahead ? "; planned ahead" : ""));
 }
 
-std::string Skipper::FindReasonToLearn() const
+std::string Skipper::FindReasonToLearn()
 {
   const u64 time_ms = Common::Timer::NowMs() - m_last_learned_ms;
   if (time_ms < MIN_DISTANCE_MS)
@@ -343,6 +344,18 @@ std::string Skipper::FindReasonToLearn() const
   constexpr float GOOD_RATIO = 0.4f;
   if (!m_has_measured || m_ratio < GOOD_RATIO)
     return {};
+  // What it wanted to know the last time is still open. There may be enough memory now. But if the
+  // frames took too long, they probably will again.
+  constexpr u64 MAX_RETRY_DISTANCE_MS = 120'000;
+  constexpr u32 MAX_LONG_FAILURES = 1;
+  if (m_has_learned_nothing && m_num_long_failures < MAX_LONG_FAILURES)
+  {
+    if (time_ms < std::min(m_distance_ms, MAX_RETRY_DISTANCE_MS))
+      return {};
+    return fmt::format("it has learned nothing the last time, and frames with less to do take "
+                       "{:.0f}% of the time of others",
+                       m_ratio * 100);
+  }
   // It could be another part of the game. New code alone doesn't mean much.
   constexpr float NEW_PART = 0.25f;
   constexpr float WORSE = 0.1f;
@@ -358,7 +371,52 @@ std::string Skipper::FindReasonToLearn() const
                        "{} new blocks",
                        m_ratio * 100, m_new_blocks);
   }
+  // If there was little to find in the scene before a match, that says nothing about the match. But
+  // there are games with little to find anywhere, and each look takes seconds.
+  constexpr float LITTLE_HELP = 0.8f;
+  constexpr u32 MANY_NEW_BLOCKS = 1000;
+  constexpr u32 MAX_LOOKS = 2;
+  if (time_ms >= 2 * MIN_DISTANCE_MS && m_ratio > LITTLE_HELP && m_new_blocks >= MANY_NEW_BLOCKS &&
+      m_num_looks_at_new_code < MAX_LOOKS)
+  {
+    ++m_num_looks_at_new_code;
+    return fmt::format("frames with less to do still take {:.0f}% of the time of others, and there "
+                       "are {} new blocks",
+                       m_ratio * 100, m_new_blocks);
+  }
   return {};
+}
+
+bool Skipper::IsNearFrameEnd() const
+{
+  if (m_frame_end_function == 0 || m_last_frame_ticks == 0)
+    return true;
+  const u64 ticks = m_system.GetCoreTiming().GetTicks() - m_last_frame_end;
+  // (If it's far more, the game has stopped to make frames.)
+  return ticks >= m_last_frame_ticks / 4 * 3;
+}
+
+std::unique_ptr<FrameRecorder> Skipper::CreateRecorder()
+{
+  const auto create = [this](const CallRecord::Limits& limits) {
+    return FrameRecorder::HasMemory(limits) ? std::make_unique<FrameRecorder>(m_system, limits) :
+                                              nullptr;
+  };
+  if (auto recorder = create(CallRecord::NORMAL_LIMITS))
+    return recorder;
+  // What the JIT keeps for later can be compiled again.
+  if (const size_t size =
+          static_cast<JitArm11*>(m_system.GetJitInterface().GetCore())->FreeStoredBlocks();
+      size != 0)
+  {
+    WriteLog(fmt::format("Boost: needs the {} KiB of code that isn't in use", size / 1024));
+    if (auto recorder = create(CallRecord::NORMAL_LIMITS))
+      return recorder;
+  }
+  auto recorder = create(CallRecord::SMALL_LIMITS);
+  if (recorder)
+    WriteLog("Boost: has to do with less memory");
+  return recorder;
 }
 
 void Skipper::Learn(const std::string& reason)
@@ -372,13 +430,16 @@ void Skipper::Learn(const std::string& reason)
 
   // There may be too little memory for this, which is no problem as long as it's known in advance.
   const char* error = "there isn't enough memory";
-  std::unique_ptr<FrameRecorder> recorder;
-  if (Common::CTR::HasHeapSpace(CallRecord::MAX_MEMORY))
-  {
-    recorder = std::make_unique<FrameRecorder>(m_system);
+  std::unique_ptr<FrameRecorder> recorder = CreateRecorder();
+  if (recorder)
     error = recorder->Run();
-  }
+  m_has_learned_nothing = error != nullptr;
   const u64 recorded = Common::Timer::NowMs();
+  constexpr u64 LONG_MS = 1000;
+  if (error && recorded - start >= LONG_MS)
+    ++m_num_long_failures;
+  else if (!error)
+    m_num_long_failures = 0;
   if (error)
   {
     const std::string details = recorder ?
@@ -429,7 +490,11 @@ void Skipper::Learn(const std::string& reason)
   // Unless it turns out to have helped.
   m_distance_ms *= 2;
   m_ratio_before = m_ratio;
+  const u32 new_blocks = m_new_blocks;
   StartToMeasure();
+  // It still doesn't know them.
+  if (m_has_learned_nothing)
+    m_new_blocks = new_blocks;
 }
 
 void Skipper::StartToMeasure()
@@ -439,6 +504,7 @@ void Skipper::StartToMeasure()
   m_last_spare_us = FrameSkip::s_cpu_spare_us.load(std::memory_order_relaxed);
   m_last_frame_count = CountFrames();
   m_last_frame_end = 0;
+  m_last_frame_ticks = 0;
   m_new_blocks = 0;
   m_has_measured = false;
   m_full_frames = m_reduced_frames = {};
@@ -476,7 +542,9 @@ void Skipper::CountFrameTicks()
   const u64 idle_ticks = core_timing.GetIdleTicks();
   const u64 busy_ticks = ticks - idle_ticks + std::exchange(m_last_idle_ticks, idle_ticks);
   // The game may have done something else in the meantime.
-  if (ticks >= m_system.GetSystemTimers().GetTicksPerSecond() / LONG_FRAME)
+  const bool is_long = ticks >= m_system.GetSystemTimers().GetTicksPerSecond() / LONG_FRAME;
+  m_last_frame_ticks = is_long ? 0 : ticks;
+  if (is_long)
     return;
   FrameTimes& frames = IsQuiet() ? m_full_frames : m_reduced_frames;
   frames.ticks += busy_ticks;

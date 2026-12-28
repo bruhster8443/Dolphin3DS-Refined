@@ -75,11 +75,11 @@ make guest-programs   # the PowerPC programs that the JIT has to run
 | `nand` | The emulated Wii's files: made-up Wiis with random requests, each started several times. All has to be as it was before, also the owners and the order of the files, which another thread writes to the SD card later |
 | `start` | The 3DS build from its first instruction to the list of games, through what it does before the first Wii game starts, and out again, with stand-ins for the parts of the 3DS's system that it uses: threads on four cores, memory, time and files. The SD card is empty, used, slow, damaged, write-protected, full, or stops answering. The app has to get to the list in time, and with few requests to the SD card. Until then, something has to move on the screen, and if it takes long, the app has to say what it's waiting for |
 
-The JIT's tests run in eleven ways: as `usual`, with `interrupts` at odd times, with `hot-blocks` that are
+The JIT's tests run in twelve ways: as `usual`, with `interrupts` at odd times, with `hot-blocks` that are
 compiled again along the usual path, as `compatible`, like the app's `JIT, compatible`, with `sessions`: the
 programs run again with the compiled code that the JIT has kept in a file, with `first-runs`: as on a 3DS,
 the interpreter runs each piece of code a few times before it gets compiled along the way that it took, with
-`little-room` for compiled code, with `little-memory` on top of that, with `slow-paths`: loads and stores go
+`little-room` for compiled code, with `little-memory` or `freed-store` on top of that, with `slow-paths`: loads and stores go
 the way of those that aren't in RAM, and with `anywhere` and `anywhere-loops`: the code has to look up in
 which part of the RAM each pointer leads.
 
@@ -95,7 +95,7 @@ with finding the reason (all of them are environment variables, unless they are 
 | --- | --- |
 | `jit fuzz SEED 1` | Shows the random program with this seed, and what's different after it. With `MIN=1`, it's reduced to the instructions that matter first. The settings have to be those of the test that failed: `ABI=1`, `IRQ=997`, `ARRAYS=50` and so on. With `MAXSLICE=n`, the JIT stops after at most n cycles, even if there's no event, and with `SAMPLES=n`, its profile looks where the program is every n to 3n cycles. Unlike the 3DS's CPU, the simulated one doesn't round between the two steps of a multiply-add here, as that would hide other mistakes: `FUSED=0` turns that off |
 | `jit ELF` | `WATCH=80001234` lists what writes to this address, `TRACEPC=1` every jump. `SHOW=1` prints what the program says |
-| `jit frames ELF` | `SHOW=1` prints which functions were called from where and why they can or can't be skipped, `LOG=file` writes Dolphin's log, `LEARN=n` switches Boost on after n percent of the frames |
+| `jit frames ELF` | `SHOW=1` prints which functions were called from where and why they can or can't be skipped, `LOG=file` writes Dolphin's log, `LEARN=n` switches Boost on after n percent of the frames. `HEAP=n` is how many bytes there are for what it writes down, and with `HEAPFAILURES=2`, there's too little memory when it learns for the second time |
 | `jit waits ELF` | `KIND=n` runs only one of the loops, `SHOW=1` prints how much of the time was skipped in each, `PATHS=1` the way through each hot block |
 | `jit formats ELF` | `SHOW=1` prints how fast the loops are with each kind of numbers |
 | `jit loops SEED COUNT ELF` | `CASE=n` runs only the case with this seed. `SHOW=1` prints the checksum of the loop |

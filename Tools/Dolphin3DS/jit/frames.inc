@@ -401,7 +401,9 @@ static std::string CheckFunctions(const std::string& log, const std::map<u32, st
     const size_t next = log.find(MARK, i + 1);
     const std::string_view part = std::string_view(log).substr(i, next - i);
     // While the game loads something, there's nothing to learn.
-    if (part.find("Boost: there are no frames") == std::string_view::npos)
+    // The same goes for too little memory.
+    if (part.find("Boost: there are no frames") == std::string_view::npos &&
+        part.find("Boost: there isn't enough memory") == std::string_view::npos)
       errors += CheckRecord(part, names, &seen);
     i = next;
   }
@@ -485,7 +487,8 @@ static size_t CountCommandBytes()
   return g_gather.size() + (g_ppc->gather_pipe_ptr - g_ppc->gather_pipe_base_ptr);
 }
 
-static constexpr u32 FRAMES_PER_SECOND = 3;
+// (FPS: how long they take to learn from. With too few, it gives up.)
+static const double FRAMES_PER_SECOND = getenv("FPS") ? atof(getenv("FPS")) : 3;
 
 static void OnFramePoll()
 {
@@ -644,6 +647,12 @@ static bool RunFrames(const char* path)
     g_actions.clear();
     const size_t log_start = log.size();
     const size_t num_frames = results[INTERPRETER].commands.frames.size();
+    if (mode == LEARNING && getenv("HEAPFAILURES"))
+    {
+      // By default, the second time that it learns something.
+      g_heap_failures = atoi(getenv("HEAPFAILURES"));
+      g_pieces_before_failures = getenv("HEAPPIECES") ? atoi(getenv("HEAPPIECES")) : 40;
+    }
     if (mode == LEARNING)
     {
       // LEARN=n says after how many percent of the frames.

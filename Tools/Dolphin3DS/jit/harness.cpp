@@ -775,11 +775,16 @@ static void ResetStatistics()
 }
 
 static void (*g_on_poll)() = nullptr;
+// After how many of them somebody else needs the memory of the code store (STOREFREES).
+static u32 g_polls_per_store_free = 0;
 
 static void PollEvent(Core::System& system, u64, s64)
 {
   if (g_on_poll)
     g_on_poll();
+  static u32 polls = 0;
+  if (g_polls_per_store_free != 0 && ++polls % g_polls_per_store_free == 0 && g_jit)
+    g_jit->FreeStoredBlocks();
   ChangeFormats();
   if (g_warm_until && !strcmp(g_phase, "jit") && system.GetCoreTiming().GetTicks() > g_warm_until)
   {
@@ -2068,6 +2073,41 @@ void (*g_flush_gpu)() = nullptr;
 size_t g_free_memory = MUCH_FREE_MEMORY;
 size_t g_free_heap_memory = 0;
 u32 g_memory_shortages = 0;
+
+// How much memory large pieces from malloc can have all together, for Common::CTR::HasHeapSpace()
+// (HEAP). That doesn't include what `new` returns.
+static size_t g_max_heap_pieces = SIZE_MAX;
+static std::atomic<size_t> g_heap_pieces = 0;
+// How many large pieces it refuses before that (HEAPFAILURES), after some others.
+static u32 g_heap_failures = 0;
+static u32 g_pieces_before_failures = 0;
+static constexpr size_t LARGE_PIECE = 16 * 1024;
+extern "C" void* __real_malloc(size_t size);
+extern "C" void __real_free(void* piece);
+extern "C" void* __wrap_malloc(size_t size)
+{
+  if (size >= LARGE_PIECE && g_pieces_before_failures != 0)
+  {
+    --g_pieces_before_failures;
+  }
+  else if (size >= LARGE_PIECE && g_heap_failures != 0)
+  {
+    --g_heap_failures;
+    return nullptr;
+  }
+  if (size >= LARGE_PIECE && g_heap_pieces + size > g_max_heap_pieces)
+    return nullptr;
+  void* const piece = __real_malloc(size);
+  if (const size_t real_size = malloc_usable_size(piece); real_size >= LARGE_PIECE)
+    g_heap_pieces += real_size;
+  return piece;
+}
+extern "C" void __wrap_free(void* piece)
+{
+  if (const size_t size = malloc_usable_size(piece); size >= LARGE_PIECE)
+    g_heap_pieces -= size;
+  __real_free(piece);
+}
 #include "frames.inc"
 
 // With COUNTS=1: what became of the blocks.
@@ -2095,6 +2135,10 @@ int main(int argc, char** argv)
     g_free_memory = strtoul(getenv("FREE"), nullptr, 0);
   if (getenv("FREEHEAP"))  // what the heap has of it
     g_free_heap_memory = strtoul(getenv("FREEHEAP"), nullptr, 0);
+  if (getenv("HEAP"))
+    g_max_heap_pieces = g_heap_pieces + strtoul(getenv("HEAP"), nullptr, 0);
+  if (getenv("STOREFREES"))
+    g_polls_per_store_free = strtoul(getenv("STOREFREES"), nullptr, 0);
   if (getenv("SHORTAGES"))
     g_memory_shortages = strtoul(getenv("SHORTAGES"), nullptr, 0);
   if (getenv("REGION"))

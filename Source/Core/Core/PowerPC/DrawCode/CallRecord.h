@@ -149,12 +149,50 @@ public:
     u32 locked_cache_size = 0;
   };
 
-  explicit CallRecord(const MemoryAreas& memory);
+  // How much there's room for.
+  struct Limits
+  {
+    u32 calls;
+    u32 paths;
+    u32 call_sites;
+    u32 uses;
+    // What functions without graphics commands leave behind is less interesting.
+    u32 other_uses;
+    u32 pages;
+    u32 usual_pages;  // few games write to more in these frames
+    // The sizes of the tables, which have to be powers of 2.
+    u32 path_table;
+    u32 call_site_table;
+    u32 use_table;
+  };
+  static constexpr Limits NORMAL_LIMITS{.calls = 512 * 1024,
+                                        .paths = 24 * 1024,
+                                        .call_sites = 32 * 1024,
+                                        .uses = 60 * 1024,
+                                        .other_uses = 44 * 1024,
+                                        .pages = 1024,
+                                        .usual_pages = 448,
+                                        .path_table = 64 * 1024,
+                                        .call_site_table = 64 * 1024,
+                                        .use_table = 128 * 1024};
+  // For when there isn't much memory. That's still more than what nearly all games need.
+  static constexpr Limits SMALL_LIMITS{.calls = 512 * 1024,
+                                       .paths = 9 * 1024,
+                                       .call_sites = 10 * 1024,
+                                       .uses = 12 * 1024,
+                                       .other_uses = 9 * 1024,
+                                       .pages = 512,
+                                       .usual_pages = 384,
+                                       .path_table = 16 * 1024,
+                                       .call_site_table = 16 * 1024,
+                                       .use_table = 32 * 1024};
+  // The pieces of memory that this usually needs. If it's more in the end, it fails in time.
+  static std::vector<size_t> GetMemoryPieces(const Limits& limits);
+
+  CallRecord(const MemoryAreas& memory, const Limits& limits);
   CallRecord(const CallRecord&) = delete;
   CallRecord& operator=(const CallRecord&) = delete;
 
-  // About as many bytes as all of this can need.
-  static constexpr size_t MAX_MEMORY = 10 * 1024 * 1024;
   // There was too much to remember.
   bool HasFailed() const { return m_failed; }
 
@@ -379,17 +417,10 @@ private:
   static constexpr u32 NUMBER_MASK = (1U << 20) - 1;
 
   static constexpr u32 PAGES_PER_BLOCK = 64;
-  static constexpr u32 MAX_PAGES = 1024;
-  static constexpr u32 MAX_PATHS = 24 * 1024;
-  static constexpr u32 PATH_TABLE_SIZE = 64 * 1024;
-  static constexpr u32 MAX_CALLS = 512 * 1024;
-  static constexpr u32 MAX_CALL_SITES = 32 * 1024;
-  static constexpr u32 CALL_SITE_TABLE_SIZE = 64 * 1024;
+  static constexpr u32 MAX_CALLS = 512 * 1024;  // for all Limits
   static constexpr u32 MAX_WRITES = 128 * 1024;
-  static constexpr u32 MAX_USES = 60 * 1024;
-  // What functions without graphics commands leave behind is less interesting.
-  static constexpr u32 MAX_OTHER_USES = 44 * 1024;
-  static constexpr u32 USE_TABLE_SIZE = 128 * 1024;
+  // The rest of the emulator always needs some.
+  static constexpr size_t MIN_FREE_MEMORY = 512 * 1024;
   static constexpr u32 REWRITE_TABLE_SIZE = 16 * 1024;
   static constexpr u32 COPY_TABLE_SIZE = 4 * 1024;
   static constexpr u32 MAX_OLD_WRITERS = 8 * 1024;
@@ -581,6 +612,7 @@ private:
   u32 m_pc = 0;
   bool m_is_recording = false;
   bool m_failed = false;
+  const Limits m_limits;
   bool m_is_incomplete = false;
 
   static constexpr u32 STATE_AREA = 3;

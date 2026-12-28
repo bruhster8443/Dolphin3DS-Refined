@@ -4,8 +4,10 @@
 #include "Core/PowerPC/DrawCode/FrameRecorder.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 
+#include "Common/CTR/CTRMemory.h"
 #include "Common/CommonTypes.h"
 #include "Common/Swap.h"
 #include "Common/Timer.h"
@@ -74,7 +76,17 @@ bool IsSumInPlace(UGeckoInstruction inst)
 }
 }  // namespace
 
-FrameRecorder::FrameRecorder(Core::System& system)
+bool FrameRecorder::HasMemory(const CallRecord::Limits& limits)
+{
+  std::vector<size_t> pieces = CallRecord::GetMemoryPieces(limits);
+  pieces.insert(pieces.end(), {sizeof(FrameRecorder), sizeof(CallRecord),
+                               INSTRUCTION_CACHE_SIZE * sizeof(Instruction),
+                               NUM_PLAIN_BLOCKS * sizeof(PlainBlock),
+                               NUM_PLAIN_OPS * sizeof(PlainOp), NUM_CODE_LINES * sizeof(u32)});
+  return Common::CTR::HasHeapSpace(pieces);
+}
+
+FrameRecorder::FrameRecorder(Core::System& system, const CallRecord::Limits& limits)
     : m_system(system), m_interpreter(system.GetInterpreter()),
       m_command_processor(system.GetCommandProcessor()), m_gp_fifo(system.GetGPFifo()),
       m_ppc_state(system.GetPPCState()), m_dbat_table(system.GetMMU().GetDBATTable()),
@@ -82,14 +94,16 @@ FrameRecorder::FrameRecorder(Core::System& system)
       m_plain_ops(NUM_PLAIN_OPS), m_code_lines(NUM_CODE_LINES, NO_ADDRESS)
 {
   auto& memory = system.GetMemory();
-  m_record = std::make_unique<CallRecord>(CallRecord::MemoryAreas{
-      .mem1 = memory.GetRAM(),
-      .mem1_size = memory.GetRamSizeReal(),
-      .mem2 = memory.GetEXRAM(),
-      .mem2_size = memory.GetEXRAM() ? memory.GetExRamSizeReal() : 0,
-      .locked_cache = memory.GetL1Cache(),
-      .locked_cache_size = memory.GetL1CacheSize(),
-  });
+  m_record = std::make_unique<CallRecord>(
+      CallRecord::MemoryAreas{
+          .mem1 = memory.GetRAM(),
+          .mem1_size = memory.GetRamSizeReal(),
+          .mem2 = memory.GetEXRAM(),
+          .mem2_size = memory.GetEXRAM() ? memory.GetExRamSizeReal() : 0,
+          .locked_cache = memory.GetL1Cache(),
+          .locked_cache_size = memory.GetL1CacheSize(),
+      },
+      limits);
 }
 
 const char* FrameRecorder::Run()
@@ -98,13 +112,17 @@ const char* FrameRecorder::Run()
   const CPU::State* const state = m_system.GetCPU().GetStatePtr();
   // No game takes a second for a frame.
   const u64 last_tick = core_timing.GetTicks() + m_system.GetSystemTimers().GetTicksPerSecond();
-  // The game stands still for this long at most.
-  constexpr u64 MAX_TIME_MS = 8'000;
+  // The game stands still for this long at most, until the first end of a frame and then until each
+  // of the others. Where they come too late, there's no use in going on.
+  static constexpr std::array<u64, NUM_FRAMES + 1> MAX_TIMES_MS{6'000, 9'000, 13'000, 16'000};
   const u64 start = Common::Timer::NowMs();
+  const auto has_time = [this, start] {
+    return Common::Timer::NowMs() - start < MAX_TIMES_MS[std::min(m_num_frame_ends, NUM_FRAMES)];
+  };
 
   m_gp_fifo.FastCheckGatherPipe();
   SelectOSThread();
-  while (!m_is_done && !m_record->HasFailed() && Common::Timer::NowMs() - start < MAX_TIME_MS)
+  while (!m_is_done && !m_record->HasFailed() && has_time())
   {
     if (*state != CPU::State::Running)
       return "the game was stopped";
@@ -121,7 +139,7 @@ const char* FrameRecorder::Run()
   }
   if (m_error)
     return m_error;
-  if (m_num_frame_ends <= MIN_FRAMES)
+  if (m_num_frame_ends <= NUM_FRAMES)
     return m_record->HasFailed() ? "there's too much to remember" : "the frames take too long";
   return FindFrameEndFunction() ? nullptr : "it isn't clear when a frame ends";
 }

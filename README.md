@@ -75,6 +75,7 @@ this readme is mostly upstream's.
 - Compiled blocks that have to make room for others are kept in ordinary memory, so they needn't be
   compiled again, also when memory gets short
 - Compiled code takes less room where a Wii game uses both of the console's memories
+- [Boost](#boost) can also learn in heavy scenes and with little memory free, and tries again if it couldn't
 - Fixes for pictures that a game only draws once, and for a hang when the game runs ahead of the video core
 - Fixes for an out-of-bounds read in the software renderer's output, and for the error screen being painted
   over

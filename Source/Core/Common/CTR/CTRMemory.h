@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <span>
+#include <vector>
 
 namespace Common::CTR
 {
@@ -28,6 +30,26 @@ inline bool HasHeapSpace(std::size_t size)
   void* volatile piece = std::malloc(size);
   const bool has_space = piece != nullptr;
   std::free(piece);
+  return has_space;
+}
+// The same for several pieces at once. If much of the free memory is between others in the heap,
+// there may be no single piece of that size.
+inline bool HasHeapSpace(std::span<const std::size_t> sizes)
+{
+  std::vector<void*> pieces;
+  pieces.reserve(sizes.size());
+  bool has_space = true;
+  for (const std::size_t size : sizes)
+  {
+    void* volatile new_piece = std::malloc(size);
+    void* const piece = new_piece;
+    has_space = piece != nullptr;
+    if (!has_space)
+      break;
+    pieces.push_back(piece);
+  }
+  for (void* const piece : pieces)
+    std::free(piece);
   return has_space;
 }
 

@@ -11,6 +11,7 @@
 
 #include <fmt/format.h>
 
+#include "Common/CTR/CTRMemory.h"
 #include "Common/CommonTypes.h"
 #include "Common/Swap.h"
 
@@ -41,7 +42,32 @@ bool IsUsualFloat(u32 value)
 }
 }  // namespace
 
-CallRecord::CallRecord(const MemoryAreas& memory)
+std::vector<size_t> CallRecord::GetMemoryPieces(const Limits& limits)
+{
+  std::vector<size_t> pieces = {
+      limits.paths * sizeof(Path),
+      limits.path_table * sizeof(u16),
+      limits.calls * sizeof(u16),
+      limits.call_sites * sizeof(CallSite),
+      limits.call_site_table * sizeof(u16),
+      limits.uses * sizeof(Use),
+      limits.use_table * sizeof(u16),
+      REWRITE_TABLE_SIZE * sizeof(Rewrite),
+      COPY_TABLE_SIZE * sizeof(DoubtfulCopy),
+      MAX_OLD_WRITERS * sizeof(OldWriter),
+      OLD_WRITER_TABLE_SIZE * sizeof(u16),
+      // One thread's list has to move when it gets longer.
+      MAX_WRITES * sizeof(WordWrite),
+      MAX_WRITES / 2 * sizeof(WordWrite),
+      MAX_CHANGES * sizeof(Change),
+      MIN_FREE_MEMORY,
+  };
+  pieces.insert(pieces.end(), limits.usual_pages / PAGES_PER_BLOCK,
+                PAGES_PER_BLOCK * PAGE_WORDS * sizeof(u32));
+  return pieces;
+}
+
+CallRecord::CallRecord(const MemoryAreas& memory, const Limits& limits) : m_limits(limits)
 {
   const auto set_area = [this](u32 index, Word start, const void* values, u32 size) {
     Area& area = m_areas[index];
@@ -55,15 +81,15 @@ CallRecord::CallRecord(const MemoryAreas& memory)
   set_area(2, LOCKED_CACHE_START, memory.locked_cache, memory.locked_cache_size);
   set_area(STATE_AREA, STATE_START, m_state_words.data(), sizeof(m_state_words));
 
-  m_paths.reserve(MAX_PATHS);
+  m_paths.reserve(limits.paths);
   m_paths.emplace_back();
-  m_path_table.resize(PATH_TABLE_SIZE);
-  m_paths_of_calls.reserve(MAX_CALLS);
+  m_path_table.resize(limits.path_table);
+  m_paths_of_calls.reserve(limits.calls);
   m_paths_of_calls.push_back(NO_PATH);
-  m_call_sites.reserve(MAX_CALL_SITES);
-  m_call_site_table.resize(CALL_SITE_TABLE_SIZE);
-  m_uses.reserve(MAX_USES);
-  m_use_table.resize(USE_TABLE_SIZE);
+  m_call_sites.reserve(limits.call_sites);
+  m_call_site_table.resize(limits.call_site_table);
+  m_uses.reserve(limits.uses);
+  m_use_table.resize(limits.use_table);
   m_rewrites.resize(REWRITE_TABLE_SIZE);
   m_doubtful_copies.resize(COPY_TABLE_SIZE);
   m_old_writers.reserve(MAX_OLD_WRITERS);
@@ -89,20 +115,23 @@ u32* CallRecord::GetWriter(Word word)
   u32*& page = area->pages[offset / PAGE_WORDS];
   if (!page)
   {
-    if (m_num_pages == MAX_PAGES)
+    if (m_num_pages == m_limits.pages)
     {
       m_failed = true;
       return nullptr;
     }
     if (m_num_pages % PAGES_PER_BLOCK == 0)
     {
-      m_page_blocks.emplace_back(new (std::nothrow) u32[PAGES_PER_BLOCK * PAGE_WORDS]{});
-      if (!m_page_blocks.back())
+      constexpr size_t BLOCK_WORDS = PAGES_PER_BLOCK * PAGE_WORDS;
+      std::unique_ptr<u32[]> block;
+      if (Common::CTR::HasHeapSpace(BLOCK_WORDS * sizeof(u32) + MIN_FREE_MEMORY))
+        block.reset(new (std::nothrow) u32[BLOCK_WORDS]{});
+      if (!block)
       {
-        m_page_blocks.pop_back();
         m_failed = true;
         return nullptr;
       }
+      m_page_blocks.push_back(std::move(block));
     }
     page = m_page_blocks.back().get() + m_num_pages % PAGES_PER_BLOCK * PAGE_WORDS;
     ++m_num_pages;
@@ -164,10 +193,10 @@ void CallRecord::SelectCall()
 
 u32 CallRecord::AddNumber(u16 path)
 {
-  if (m_paths_of_calls.size() == MAX_CALLS)
+  if (m_paths_of_calls.size() == m_limits.calls)
   {
     m_failed = true;
-    return MAX_CALLS - 1;
+    return m_limits.calls - 1;
   }
   m_paths_of_calls.push_back(path);
   return static_cast<u32>(m_paths_of_calls.size() - 1);
@@ -175,8 +204,9 @@ u32 CallRecord::AddNumber(u16 path)
 
 u16 CallRecord::GetPath(u16 parent, u32 function, u8 thread)
 {
-  u32 slot = (function / 4 + parent * 0x9E3779B1U + thread * 0x1003FU) % PATH_TABLE_SIZE;
-  for (;; slot = (slot + 1) % PATH_TABLE_SIZE)
+  const u32 mask = m_limits.path_table - 1;
+  u32 slot = (function / 4 + parent * 0x9E3779B1U + thread * 0x1003FU) & mask;
+  for (;; slot = (slot + 1) & mask)
   {
     const u16 index = m_path_table[slot];
     if (index == NO_PATH)
@@ -185,7 +215,7 @@ u16 CallRecord::GetPath(u16 parent, u32 function, u8 thread)
     if (path.function == function && path.parent == parent && path.thread == thread)
       return index;
   }
-  if (m_paths.size() == MAX_PATHS)
+  if (m_paths.size() == m_limits.paths)
   {
     m_failed = true;
     return parent;
@@ -202,14 +232,15 @@ u16 CallRecord::GetPath(u16 parent, u32 function, u8 thread)
 
 void CallRecord::AddCallSite(const CallSite& site)
 {
-  u32 slot = (site.return_address / 4 + site.path * 0x9E3779B1U) % CALL_SITE_TABLE_SIZE;
-  for (; m_call_site_table[slot] != 0; slot = (slot + 1) % CALL_SITE_TABLE_SIZE)
+  const u32 mask = m_limits.call_site_table - 1;
+  u32 slot = (site.return_address / 4 + site.path * 0x9E3779B1U) & mask;
+  for (; m_call_site_table[slot] != 0; slot = (slot + 1) & mask)
   {
     const CallSite& other = m_call_sites[m_call_site_table[slot] - 1];
     if (other.return_address == site.return_address && other.path == site.path)
       return;
   }
-  if (m_call_sites.size() == MAX_CALL_SITES)
+  if (m_call_sites.size() == m_limits.call_sites)
   {
     m_is_incomplete = true;
     return;
@@ -504,12 +535,20 @@ void CallRecord::RemoveOldWriters(Word word)
 // The first time that the call writes there.
 void CallRecord::AddWrite(Word word, u32 old_writer)
 {
-  if (m_thread->writes.size() == MAX_WRITES)
+  std::vector<WordWrite>& writes = m_thread->writes;
+  if (writes.size() == writes.capacity())
   {
-    m_failed = true;
-    return;
+    constexpr size_t FIRST_SIZE = 1024;
+    const size_t size = std::min<size_t>(std::max(2 * writes.capacity(), FIRST_SIZE), MAX_WRITES);
+    if (size == writes.size() ||
+        !Common::CTR::HasHeapSpace(size * sizeof(WordWrite) + MIN_FREE_MEMORY / 2))
+    {
+      m_failed = true;
+      return;
+    }
+    writes.reserve(size);
   }
-  m_thread->writes.push_back({word, GetValue(word), old_writer});
+  writes.push_back({word, GetValue(word), old_writer});
 }
 
 void CallRecord::UseFormat(u32 index)
@@ -683,7 +722,7 @@ bool CallRecord::AddUse(const Use& use, u16* slot, bool is_important)
 {
   if (*slot != 0)
     return false;
-  if (m_uses.size() >= (is_important ? MAX_USES : MAX_OTHER_USES))
+  if (m_uses.size() >= (is_important ? m_limits.uses : m_limits.other_uses))
   {
     m_failed |= is_important;
     m_is_incomplete = true;
@@ -698,8 +737,9 @@ u16* CallRecord::FindUse(const Use& use)
 {
   const u64 key = u64{use.from} | u64{use.to} << 16 | u64{use.also} << 32 |
                   u64{static_cast<u8>(use.kind)} << 48 | u64{use.is_address} << 56;
-  u32 slot = static_cast<u32>(key * 0x9E3779B97F4A7C15ULL >> 47) % USE_TABLE_SIZE;
-  for (; m_use_table[slot] != 0; slot = (slot + 1) % USE_TABLE_SIZE)
+  const u32 mask = m_limits.use_table - 1;
+  u32 slot = static_cast<u32>(key * 0x9E3779B97F4A7C15ULL >> 47) & mask;
+  for (; m_use_table[slot] != 0; slot = (slot + 1) & mask)
   {
     const Use& other = m_uses[m_use_table[slot] - 1];
     if (other.from == use.from && other.to == use.to && other.also == use.also &&

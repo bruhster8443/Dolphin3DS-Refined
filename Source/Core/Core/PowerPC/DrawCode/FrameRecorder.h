@@ -37,12 +37,13 @@ namespace DrawCode
 class FrameRecorder
 {
 public:
-  // Frames differ a bit from each other. One alone would say less about what a function does.
+  // Frames differ a bit from each other. With only one or two, it isn't known what changes from
+  // frame to frame, and functions would be skipped that the game needs.
   static constexpr u32 NUM_FRAMES = CallRecord::MAX_FRAMES;
-  // If there's no room for another one, these have to do.
-  static constexpr u32 MIN_FRAMES = 2;
 
-  explicit FrameRecorder(Core::System& system);
+  FrameRecorder(Core::System& system, const CallRecord::Limits& limits);
+  // Whether there's enough memory for this.
+  static bool HasMemory(const CallRecord::Limits& limits);
 
   // Goes on until the end of the next frame, and then records whole frames. The CPU thread calls
   // this between two timing slices. Returns nullptr if it has worked, or what's wrong.

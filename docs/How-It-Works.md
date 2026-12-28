@@ -488,6 +488,13 @@ frame. So Dolphin3DS finds the functions that do this and nothing else, and skip
    of new code has run in the meantime, it has another look, 15 seconds after the last one at the earliest.
    Each time that this doesn't help, it waits twice as long before the next one. In some games, there's little
    to find. If the hidden frames still take more than 85% of the time of others, it waits at least 4 minutes.
+   But up to twice each time that you play, a lot of new code is enough for a look after 30 seconds if the
+   hidden frames take more than 80%: what it has found in a menu says little about the match after it.
+
+Watching starts shortly before the end of a frame, and needs 8 to 10 MB of memory. If there's less, the JIT
+gives up the compiled code that it only keeps for later. If something goes wrong, such as too little memory,
+Boost tries it again after a while. In a heavy scene, watching can take up to 16 seconds. If the three
+frames take longer than that, it gives up: with only two of them, it would skip functions that the game needs.
 
 At least every fourth frame is drawn completely, and if there's time to spare, all of them are. What Boost knows
 about a game, and whether it's on, is kept in `Cache/Boost/`.

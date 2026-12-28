@@ -42,6 +42,9 @@ JIT_SETTINGS = {
     # As "little-room", but memory gets short again and again, and what's free is mostly in the heap.
     "little-memory": {"REGION": "0x20000", "TIERS": "1", "HISTORY": "100", "ABI": "1",
                       "FREE": "0x600000", "FREEHEAP": "0x1000000", "SHORTAGES": "5"},
+    # As "little-room", but the memory of the code that isn't in the region is needed again and again.
+    "freed-store": {"REGION": "0x20000", "TIERS": "1", "HISTORY": "100", "ABI": "1",
+                    "STOREFREES": "7"},
 }
 
 # What there's more of in random programs, in percent: accesses to arrays and loops with pointers,
@@ -63,6 +66,10 @@ FRAMES_SETTINGS = [
     {"IRQ": "1501"},
     {"IRQ": "7001", "LEARN": "5"},
     {"IRQ": "33000", "LEARN": "13", "COMPAT": "1"},
+    # With less memory for that.
+    {"HEAP": "0x800000", "TIERS": "1"},
+    # With frames that take seconds.
+    {"FPS": "0.4"},
 ]
 
 # Also for the programs whose numbers are unusual at first.

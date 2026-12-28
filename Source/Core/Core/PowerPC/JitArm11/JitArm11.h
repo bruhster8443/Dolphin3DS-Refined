@@ -286,6 +286,9 @@ public:
   bool StartNextSlice();
   // Called by the hook in the function that ends a frame (see DrawCode::Skipper).
   void OnFrameEnd();
+  // For its memory: forgets the code that has made room for other code. Returns how many bytes that
+  // were. Generated code mustn't be running.
+  size_t FreeStoredBlocks();
   bool CheckPointerCall(u32 function, u32 tag);
 
   // --- What instructions do (JitArm11_Analysis.cpp) ---

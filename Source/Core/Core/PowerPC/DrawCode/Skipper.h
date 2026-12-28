@@ -23,6 +23,7 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -41,6 +42,7 @@ class System;
 namespace DrawCode
 {
 class DrawFunctions;
+class FrameRecorder;
 
 // The name of the hook in HLE.cpp.
 inline constexpr char FRAME_END_HOOK[] = "DrawCodeFrameEnd";
@@ -143,11 +145,16 @@ private:
   void UpdateHook();
 
   void Learn(const std::string& reason);
+  // Returns nullptr if there's too little memory.
+  std::unique_ptr<FrameRecorder> CreateRecorder();
+  // Learning begins with what is left of a frame, which says nothing about the game. So it's best
+  // to begin near the end of one.
+  bool IsNearFrameEnd() const;
   void LogResult(const CallRecord::Recording& recording, const DrawFunctions& functions);
   void StartToMeasure();
   void MeasureFrames();
   // Returns an empty string if it isn't time for that.
-  std::string FindReasonToLearn() const;
+  std::string FindReasonToLearn();
 
   // Returns whether it's on now.
   bool Load();
@@ -195,6 +202,7 @@ private:
   u32 m_num_shown = 0;  // all of them
 
   u64 m_last_frame_end = 0;  // in ticks
+  u64 m_last_frame_ticks = 0;  // how long the last one was, or 0
   u64 m_last_idle_ticks = 0;
   u64 m_last_time_us = 0;
   u64 m_last_spare_us = 0;
@@ -224,6 +232,11 @@ private:
   static constexpr u32 SEEN_BLOCKS_BITS = 18;
   std::array<u32, (1U << SEEN_BLOCKS_BITS) / 32> m_seen_blocks{};
   bool m_has_measured = false;
+  // The last time has brought nothing, for example because of too little memory.
+  bool m_has_learned_nothing = false;
+  u32 m_num_long_failures = 0;  // in a row, those that took a while
+  // Because of nothing but a lot of new code.
+  u32 m_num_looks_at_new_code = 0;
   // How long the frames take in which something is skipped, compared to the others: in the last
   // seconds, before the last time, and right after it. Before the first time, that's as good as it
   // usually gets.

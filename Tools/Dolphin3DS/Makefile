@@ -116,7 +116,8 @@ JIT_FILES := $(patsubst $(CORE)/%.cpp,%,$(filter-out %/JitArm11Memory.cpp %/Know
 $(eval $(call program,jit,$(JIT_CORE) $(JIT_FILES) $(VERTEX_LOADER) patched/Core/CoreTiming \
   patched/Core/HW/Memmap patched/Core/PowerPC/Interpreter/Interpreter_FloatingPoint \
   patched/Core/PowerPC/MMU ./jit/harness ./jit/system ./libraries/zlib, \
-  -I$(JIT_PATCHED) $(FLAGS_32) $(ON_3DS) -D_FILE_OFFSET_BITS=64 -fno-exceptions,$(LINK_32), \
+  -I$(JIT_PATCHED) $(FLAGS_32) $(ON_3DS) -D_FILE_OFFSET_BITS=64 -fno-exceptions, \
+  $(LINK_32) -Wl$(comma)--wrap=malloc -Wl$(comma)--wrap=free, \
   $(filter-out %/Timer.o,$(COMMON_OBJECTS))))
 $(objects-jit): | $(JIT_HEADERS)
 
