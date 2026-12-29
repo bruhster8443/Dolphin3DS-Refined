@@ -48,6 +48,7 @@ const Info<bool> MAIN_JIT_CALLING_CONVENTION{{System::Main, "Core", "JITCallingC
 // The JIT does without everything that depends on how programs usually are.
 const Info<bool> MAIN_JIT_COMPATIBLE{{System::Main, "Core", "JITCompatible"}, false};
 const Info<bool> MAIN_JIT_NATIVE_SQRT{{System::Main, "Core", "JITNativeSquareRoot"}, false};
+const Info<bool> MAIN_JIT_NATIVE_PHYSICS{{System::Main, "Core", "JITNativePhysics"}, false};
 #endif
 #ifdef __3DS__
 // The 3DS cannot reserve the multi-GiB fastmem address space.

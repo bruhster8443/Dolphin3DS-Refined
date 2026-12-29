@@ -84,7 +84,9 @@ the way of those that aren't in RAM, and with `anywhere` and `anywhere-loops`: t
 which part of the RAM each pointer leads.
 
 "Fast square root" has a test of its own, which needs the function's 146 instructions from a game's log, one
-per line: `ABI=0 NATIVE_SQRT=1 bin/jit sqrt FILE`.
+per line: `ABI=0 NATIVE_SQRT=1 bin/jit sqrt FILE`. "Fast physics" has one too, for a `dolphin.log` from Wii Sports'
+bowling that shows the functions' code: `NATIVE_PHYSICS=1 bin/jit physics LOG`. Without the setting, it
+reports differences in the last bits, as the JIT rounds frsqrte's estimate.
 
 ## When a test fails
 

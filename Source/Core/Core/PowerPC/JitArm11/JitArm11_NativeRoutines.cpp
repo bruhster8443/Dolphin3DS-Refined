@@ -4,8 +4,11 @@
 // JitArm11: runs a few functions that games spend much time in as C++, with the same results in
 // registers, flags and memory, and (nearly) the same number of cycles.
 //
-// For now that's one: the square root of the C library (fdlibm's __ieee754_sqrt), which finds its
-// result bit by bit with integers. Wii Sports spends much of its time in it.
+// - The square root of the C library (fdlibm's __ieee754_sqrt), which finds its result bit by bit with
+//   integers. Wii Sports spends much of its time in it.
+// - From the physics of Wii Sports, which more than half of the time goes to in bowling: what makes
+//   the axes of a rotation perpendicular again. Of this one, only what functions have to leave as it
+//   is comes out the same: neither the registers that they may change nor their old stack frames.
 //
 // Such a function always gets a block of its own: PPCAnalyzer doesn't go on into it, or callers
 // would have the slow code in their blocks.
@@ -23,6 +26,7 @@
 #include "Core/PowerPC/Interpreter/Interpreter_FPUtils.h"
 #include "Core/PowerPC/JitArm11/JitArm11Context.h"
 #include "Core/PowerPC/JitArm11/JitArm11Offsets.h"
+#include "Core/PowerPC/PPCAnalyst.h"
 #include "Core/PowerPC/PowerPC.h"
 
 using namespace Arm11Gen;
@@ -65,6 +69,11 @@ bool JitArm11::IsSquareRoot(u32 address, UGeckoInstruction first) const
 {
   if (first.hex != SQRT_FIRST || !m_native_sqrt) [[likely]]
     return false;
+  return HasSquareRootCode(address);
+}
+
+bool JitArm11::HasSquareRootCode(u32 address) const
+{
   const auto second = analyzer.ReadInstruction(address + sizeof(u32));
   if (!second.valid || second.hex != SQRT_SECOND)
     return false;
@@ -82,31 +91,134 @@ bool JitArm11::IsSquareRoot(u32 address, UGeckoInstruction first) const
                               words.size() * sizeof(u32)) == SQRT_CHECKSUM;
 }
 
+namespace
+{
+constexpr u32 ROTATION_INSTRUCTIONS = 155;
+constexpr u32 ROTATION_CHECKSUM = 0x5e9290b3;
+constexpr u32 NORMALIZE_INSTRUCTIONS = 17;
+constexpr u32 NORMALIZE_CHECKSUM = 0x96c9f4cd;
+// Where the constants get loaded from small data, and the calls.
+constexpr u32 ROTATION_LIMIT_INDEX = 15;
+constexpr u32 ROTATION_ONE_INDEX = 18;
+constexpr u32 ROTATION_HALF_INDEX = 19;
+constexpr std::array<u32, 3> ROTATION_NORMALIZE_CALLS{22, 25, 28};
+constexpr std::array<u32, 3> ROTATION_SQRT_CALLS{68, 92, 117};
+constexpr u32 NORMALIZE_HALF_INDEX = 3;
+constexpr u32 NORMALIZE_THREE_INDEX = 4;
+
+// Without what depends on where the linker has put things.
+template <u32 COUNT>
+bool HasChecksum(const PPCAnalyst::PPCAnalyzer& analyzer, u32 address, u32 checksum)
+{
+  std::array<u32, COUNT> words;
+  for (u32 i = 0; i < COUNT; ++i)
+  {
+    const auto result = analyzer.ReadInstruction(address + i * sizeof(u32));
+    if (!result.valid)
+      return false;
+    const UGeckoInstruction inst = result.hex;
+    words[i] = inst.hex;
+    if (inst.OPCD == 18)  // bl
+      words[i] &= 0xfc000003;
+    else if (inst.OPCD == 48 && inst.RA == 2)  // lfs from small data
+      words[i] &= 0xffff0000;
+  }
+  return Common::ComputeCRC32(reinterpret_cast<const u8*>(words.data()),
+                              words.size() * sizeof(u32)) == checksum;
+}
+
+// Where the b or bl at this address leads.
+u32 GetBranchTarget(const PPCAnalyst::PPCAnalyzer& analyzer, u32 address)
+{
+  const auto result = analyzer.ReadInstruction(address);
+  const UGeckoInstruction inst = result.hex;
+  if (!result.valid || inst.OPCD != 18 || inst.AA)
+    return 0;
+  return address + static_cast<u32>(SignExt26(inst.LI << 2));
+}
+}  // namespace
+
+bool JitArm11::IsRotation(u32 address, UGeckoInstruction first) const
+{
+  if (first.hex != ROTATION_FIRST || !m_native_physics) [[likely]]
+    return false;
+  if (!HasChecksum<ROTATION_INSTRUCTIONS>(analyzer, address, ROTATION_CHECKSUM))
+    return false;
+  const auto get_target = [&](u32 index) {
+    return GetBranchTarget(analyzer, address + index * sizeof(u32));
+  };
+  const u32 normalize = get_target(ROTATION_NORMALIZE_CALLS[0]);
+  const u32 wrapper = get_target(ROTATION_SQRT_CALLS[0]);
+  for (u32 i = 1; i < 3; ++i)
+  {
+    if (get_target(ROTATION_NORMALIZE_CALLS[i]) != normalize ||
+        get_target(ROTATION_SQRT_CALLS[i]) != wrapper)
+    {
+      return false;
+    }
+  }
+  // sqrt() only jumps to __ieee754_sqrt().
+  return HasChecksum<NORMALIZE_INSTRUCTIONS>(analyzer, normalize, NORMALIZE_CHECKSUM) &&
+         HasSquareRootCode(GetBranchTarget(analyzer, wrapper));
+}
+
+bool JitArm11::AddNativeCode(u32 address, u32 num_instructions)
+{
+  const u32 size = num_instructions * sizeof(u32);
+  const auto begin = m_mmu.JitCache_TranslateAddress(address);
+  const auto last = m_mmu.JitCache_TranslateAddress(address + size - sizeof(u32));
+  if (!begin.valid || !last.valid || last.address - begin.address != size - sizeof(u32))
+    return false;
+  code_block.m_physical_addresses.insert(begin.address, begin.address + size);
+  return true;
+}
+
 // At the start of the function. If C++ has done all of it, the block returns. If not, its code
 // goes on as usual.
 void JitArm11::CompileNativeRoutine()
 {
   if (m_is_compatible || !CanUseFastMemory() || !IsFPUOn() || IsDebuggingEnabled() ||
-      (m_ppc_state.feature_flags & FEATURE_FLAG_PERFMON) != 0 ||
-      !IsSquareRoot(js.blockStart, m_code_buffer[0].inst))
+      (m_ppc_state.feature_flags & FEATURE_FLAG_PERFMON) != 0)
   {
     return;
   }
-  // If something else comes to the place of the function, the block has to go.
-  constexpr u32 SIZE = SQRT_INSTRUCTIONS * sizeof(u32);
-  const auto begin = m_mmu.JitCache_TranslateAddress(js.blockStart);
-  const auto last = m_mmu.JitCache_TranslateAddress(js.blockStart + SIZE - sizeof(u32));
-  if (!begin.valid || !last.valid || last.address - begin.address != SIZE - sizeof(u32))
+  const u32 function = js.blockStart;
+  const void* routine;
+  u32 argument;
+  if (IsSquareRoot(function, m_code_buffer[0].inst))
+  {
+    if (!AddNativeCode(function, SQRT_INSTRUCTIONS))
+      return;
+    const UGeckoInstruction load_one =
+        analyzer.ReadInstruction(function + SQRT_ONE_INDEX * sizeof(u32)).hex;
+    routine = reinterpret_cast<const void*>(&JitArm11::RunSquareRoot);
+    argument = static_cast<u32>(s32{load_one.SIMM_16});
+  }
+  else if (!m_accurate_fmadds && !m_fprf && IsRotation(function, m_code_buffer[0].inst))
+  {
+    const u32 normalize =
+        GetBranchTarget(analyzer, function + ROTATION_NORMALIZE_CALLS[0] * sizeof(u32));
+    const u32 wrapper =
+        GetBranchTarget(analyzer, function + ROTATION_SQRT_CALLS[0] * sizeof(u32));
+    if (!AddNativeCode(function, ROTATION_INSTRUCTIONS) ||
+        !AddNativeCode(normalize, NORMALIZE_INSTRUCTIONS) || !AddNativeCode(wrapper, 1) ||
+        !AddNativeCode(GetBranchTarget(analyzer, wrapper), SQRT_INSTRUCTIONS))
+    {
+      return;
+    }
+    routine = reinterpret_cast<const void*>(&JitArm11::RunRotation);
+    argument = function;
+  }
+  else
+  {
     return;
-  code_block.m_physical_addresses.insert(begin.address, begin.address + SIZE);
+  }
 
-  const UGeckoInstruction load_one =
-      analyzer.ReadInstruction(js.blockStart + SQRT_ONE_INDEX * sizeof(u32)).hex;
   LDR(R0, PPC_REG, CTX_OFF(jit));
-  MOVI2R(R1, static_cast<u32>(s32{load_one.SIMM_16}));
+  MOVI2R(R1, argument);
   SETEND(false);
   STR(DOWNCOUNT_REG, PPC_REG, PPCSTATE_OFF(downcount));
-  QuickCall(reinterpret_cast<const void*>(&JitArm11::RunSquareRoot));
+  QuickCall(routine);
   LDR(DOWNCOUNT_REG, PPC_REG, PPCSTATE_OFF(downcount));
   CMP(R0, Operand2::Imm(0));
   SETEND(true);
@@ -261,5 +373,168 @@ u32 JitArm11::RunSquareRoot(JitArm11* jit, s32 one_offset)
   state.ps[1].SetPS0((u64{r4} << 32) | r5);
 
   ++jit->m_num_native_routines;
+  return 1;
+}
+
+namespace
+{
+using Vector = std::array<float, 3>;
+
+float HostSquareRoot(float value)
+{
+#ifdef __arm__
+  float result;
+  __asm__("vsqrt.f32 %0, %1" : "=t"(result) : "t"(value));
+  return result;
+#else
+  return std::sqrt(value);
+#endif
+}
+
+// Positive, and neither infinite nor too small for the usual form of a single.
+bool IsUsual(float value)
+{
+  return std::bit_cast<u32>(value) - 0x00800000 < 0x7f800000 - 0x00800000;
+}
+
+// The products are rounded before the sums, as in the code that the JIT makes of multiply-adds.
+Vector Cross(const Vector& a, const Vector& b)
+{
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+float SquaredLength(const Vector& v)
+{
+  return v[2] * v[2] + (v[0] * v[0] + v[1] * v[1]);
+}
+
+// With the CPU's estimate of 1/sqrt(x), and one step to make it better.
+bool Normalize(Vector* v, float half, float three)
+{
+  const float squared = ((*v)[2] * (*v)[2] + (*v)[0] * (*v)[0]) + (*v)[1] * (*v)[1];
+  if (!IsUsual(squared))
+    return false;
+  // This has more bits than a single.
+  const double estimate = Common::ApproximateReciprocalSquareRoot(static_cast<double>(squared));
+  const float estimate_squared = static_cast<float>(estimate * Force25Bit(estimate));
+  const float estimate_half = static_cast<float>(estimate * static_cast<double>(half));
+  const float factor = -(estimate_squared * squared - three) * estimate_half;
+  for (float& value : *v)
+    value *= factor;
+  return true;
+}
+}  // namespace
+
+namespace
+{
+// The game's square root takes longer or shorter, which depends on each bit of its result. That's
+// exact here for the 16 singles below 1, 1 itself and the 15 above it, as nearly all lengths are
+// that once the axes are right. For others, it's the average.
+constexpr std::array<u16, 32> SQRT_CYCLES_NEAR_ONE{
+    1089, 970, 989, 1030, 1064, 973, 1002, 1054,
+    1088, 984, 1003, 1045, 1080, 1006, 1025, 1081,
+    656, 906, 897, 954, 931, 900, 900, 955,
+    921, 891, 882, 924, 924, 894, 894, 948,
+};
+constexpr u32 SQRT_CYCLES = 872;
+constexpr u32 SQRT_CYCLES_BELOW_ONE = 960;
+
+u32 GetSquareRootCycles(float value)
+{
+  constexpr u32 ONE = 0x3f800000;
+  const u32 bits = std::bit_cast<u32>(value);
+  if (const u32 index = bits - (ONE - 16); index < SQRT_CYCLES_NEAR_ONE.size())
+    return SQRT_CYCLES_NEAR_ONE[index];
+  // (Down to about 0.9999.)
+  return ONE - bits < 2048 ? SQRT_CYCLES_BELOW_ONE : SQRT_CYCLES;
+}
+}  // namespace
+
+// Makes the three axes of a rotation as long as they should be and perpendicular to each other: each
+// moves halfway to what the other two say that it should be, until they hardly change any more.
+// Returns 0, without having changed anything, if one of the numbers isn't a usual one.
+u32 JitArm11::RunRotation(JitArm11* jit, u32 function)
+{
+  PowerPC::PowerPCState& state = jit->m_ppc_state;
+  constexpr u32 AXES_OFFSET = 92;
+  constexpr u32 AXES_SIZE = 9 * sizeof(u32);
+  const u32 axes_address = state.gpr[3] + AXES_OFFSET;
+  const u32 host_axes = jit->HostAddress(axes_address);
+  if ((axes_address & 3) != 0 || host_axes == 0 ||
+      jit->HostAddress(axes_address + AXES_SIZE - 4) != host_axes + AXES_SIZE - 4)
+  {
+    return 0;
+  }
+
+  // What the instruction at an address in the function loads from small data. (The block would be
+  // gone if that code had changed.)
+  bool ok = true;
+  const auto read = [&](u32 address) -> u32 {
+    const u32 host = jit->HostAddress(address);
+    if (host == 0 || (address & 3) != 0)
+    {
+      ok = false;
+      return 0;
+    }
+    return *reinterpret_cast<const PowerPC::BigEndian<u32>*>(uintptr_t{host});
+  };
+  const auto read_constant = [&](u32 code, u32 index) {
+    const u32 offset = static_cast<u32>(s32{static_cast<s16>(read(code + index * sizeof(u32)))});
+    return std::bit_cast<float>(ok ? read(state.gpr[2] + offset) : 0);
+  };
+  const u32 call = function + ROTATION_NORMALIZE_CALLS[0] * sizeof(u32);
+  const u32 normalize = call + static_cast<u32>(SignExt26(read(call) & 0x03fffffc));
+  const float limit = read_constant(function, ROTATION_LIMIT_INDEX);
+  const float one = read_constant(function, ROTATION_ONE_INDEX);
+  const float half = read_constant(function, ROTATION_HALF_INDEX);
+  const float normalize_half = read_constant(normalize, NORMALIZE_HALF_INDEX);
+  const float normalize_three = read_constant(normalize, NORMALIZE_THREE_INDEX);
+  if (!ok)
+    return 0;
+
+  auto* const memory = reinterpret_cast<PowerPC::BigEndian<u32>*>(uintptr_t{host_axes});
+  std::array<Vector, 3> axes;
+  for (u32 i = 0; i < 9; ++i)
+    axes[i / 3][i % 3] = std::bit_cast<float>(static_cast<u32>(memory[i]));
+
+  // One cycle for each instruction, but 17 for a division.
+  constexpr u32 CYCLES = 20 + 17;
+  constexpr u32 CYCLES_PER_ROUND = 118 + 3 * 16 + 3 * NORMALIZE_INSTRUCTIONS + 3;
+  constexpr u32 MAX_ROUNDS = 16;
+  u32 cycles = CYCLES;
+  float sum;
+  u32 round = 0;
+  do
+  {
+    if (++round > MAX_ROUNDS)
+      return 0;
+    for (Vector& axis : axes)
+    {
+      if (!Normalize(&axis, normalize_half, normalize_three))
+        return 0;
+    }
+    const std::array<Vector, 3> targets = {Cross(axes[1], axes[2]), Cross(axes[2], axes[0]),
+                                           Cross(axes[0], axes[1])};
+    sum = 0;
+    for (u32 i = 0; i < 3; ++i)
+    {
+      const float squared = SquaredLength(targets[i]);
+      if (!IsUsual(squared))
+        return 0;
+      const float length = HostSquareRoot(squared);
+      const float factor = one / length;
+      for (u32 k = 0; k < 3; ++k)
+        axes[i][k] = half * (factor * targets[i][k] + axes[i][k]);
+      sum = i == 0 ? length : sum + length;
+      cycles += GetSquareRootCycles(squared);
+    }
+    cycles += CYCLES_PER_ROUND;
+  } while (sum < limit);
+
+  for (u32 i = 0; i < 9; ++i)
+    memory[i] = std::bit_cast<u32>(axes[i / 3][i % 3]);
+  // (Events may be late then, see above.)
+  state.downcount -= cycles;
+  ++jit->m_num_native_rotations;
   return 1;
 }

@@ -1279,13 +1279,20 @@ private:
 
   // JitArm11_NativeRoutines.cpp
   static constexpr u32 SQRT_FIRST = 0x9421ffe0;  // stwu r1, -32(r1)
+  static constexpr u32 ROTATION_FIRST = 0x9421ff60;  // stwu r1, -160(r1)
   bool IsSquareRoot(u32 address, UGeckoInstruction first) const;
+  bool HasSquareRootCode(u32 address) const;
+  bool IsRotation(u32 address, UGeckoInstruction first) const;
   // For PPCAnalyzer::PathRules.
   const std::function<bool(u32)> m_is_native = [this](u32 address) {
-    return IsSquareRoot(address, UGeckoInstruction{SQRT_FIRST});
+    return IsSquareRoot(address, UGeckoInstruction{SQRT_FIRST}) ||
+           IsRotation(address, UGeckoInstruction{ROTATION_FIRST});
   };
   void CompileNativeRoutine();
+  // Has the block go if something else comes to the place of this code.
+  bool AddNativeCode(u32 address, u32 num_instructions);
   static u32 RunSquareRoot(JitArm11* jit, s32 one_offset);
+  static u32 RunRotation(JitArm11* jit, u32 function);
 
   // --- Block exits (JitArm11.cpp) ---
 
@@ -1842,6 +1849,7 @@ private:
   // Since the last report: how often C++ got to look at one, and how many rounds that saved.
   u32 m_num_known_loops = 0;
   u32 m_num_native_routines = 0;
+  u32 m_num_native_rotations = 0;
   u32 m_num_own_rounds = 0;
 
   // GQRs the block has checked, and the values it's compiled for.
@@ -1884,6 +1892,7 @@ private:
   // nothing is taken for granted about calls and returns.
   bool m_is_compatible = false;
   bool m_native_sqrt = false;
+  bool m_native_physics = false;
   LiveSet m_live_after_return = LIVE_ALL;
   // What more is needed after some of the return instructions, by their addresses.
   std::unordered_map<u32, LiveSet> m_more_after_return;

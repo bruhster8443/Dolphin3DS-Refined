@@ -348,6 +348,11 @@ struct HarnessAccess
   {
     return JitArm11::RunSquareRoot(&j, one_offset) != 0;
   }
+  static bool RunRotation(JitArm11& j, u32 function)
+  {
+    return JitArm11::RunRotation(&j, function) != 0;
+  }
+  static u32 GetNativeRotations(JitArm11& j) { return j.m_num_native_rotations; }
   static void RebuildHostPageTable(JitArm11& j) { j.RebuildHostPageTable(); }
   static int CheckSquareRoot(JitArm11& j, u32 a)
   {
@@ -1278,6 +1283,8 @@ static void InitSystem()
   Config::SetCurrent(Config::MAIN_JIT_CALLING_CONVENTION, g_abi);
   if (getenv("NATIVE_SQRT"))
     Config::SetCurrent(Config::MAIN_JIT_NATIVE_SQRT, true);
+  if (getenv("NATIVE_PHYSICS"))
+    Config::SetCurrent(Config::MAIN_JIT_NATIVE_PHYSICS, true);
   if (getenv("COMPAT"))
     Config::SetCurrent(Config::MAIN_JIT_COMPATIBLE, true);
   const auto range = [](const void* begin, size_t size, const char* name) {
@@ -1831,6 +1838,7 @@ static int CompileMain(int argc, char** argv);
 static int FormatsMain(int argc, char** argv);
 static int LoopsMain(int argc, char** argv);
 static int SqrtMain(const char* path);
+static int PhysicsMain(const char* path);
 static int OrderMain(int argc, char** argv);
 // A call of C++, with the state at the time.
 static void TraceCall(uint32_t target)
@@ -2223,6 +2231,12 @@ int main(int argc, char** argv)
     fflush(stdout);
     _exit(rc);
   }
+  if (argc > 2 && !strcmp(argv[1], "physics"))
+  {
+    const int rc = PhysicsMain(argv[2]);
+    fflush(stdout);
+    _exit(rc);
+  }
   if (argc > 2 && !strcmp(argv[1], "formats"))
   {
     const int rc = FormatsMain(argc - 1, argv + 1);
@@ -2266,4 +2280,5 @@ int main(int argc, char** argv)
 #include "loops.inc"
 #include "order.inc"
 
+#include "physics.inc"
 #include "sqrt.inc"

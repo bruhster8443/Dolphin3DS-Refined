@@ -427,6 +427,11 @@ void JitArm11::LogProfile()
     LogReport(fmt::format("did the game's square root itself {} times",
                           std::exchange(m_num_native_routines, 0)));
   }
+  if (m_num_native_rotations != 0)
+  {
+    LogReport(fmt::format("did the game's physics itself: {} rotations",
+                          std::exchange(m_num_native_rotations, 0)));
+  }
   constexpr std::array<const char*, 4> FRAME_KINDS{"shown", "hidden", "shown before a hidden one",
                                                    "hidden before a hidden one"};
   for (size_t i = 0; i < FRAME_KINDS.size(); ++i)

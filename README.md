@@ -60,6 +60,7 @@ this readme is mostly upstream's.
 - VI Skip (off by default; games may freeze)
 - Fast square root (off by default; same results). For games that calculate square roots with the C library,
   such as Wii Sports
+- Fast physics (off by default; same results). Runs a part of Wii Sports' physics as native code
 - Reset to defaults
 
 ### Controller options
@@ -216,7 +217,7 @@ Press **X** in the game list. Dolphin3DS remembers your choices.
 | CPU | Game code | `JIT` is the usual choice. `JIT (compat.)` does without the JIT's riskier tricks. The interpreters are only good for finding out what's wrong |
 | CPU | Dual core | `fastest` lets the game run ahead of the video core. `in step` makes it wait more often: try it if a game hangs or flickers. `if stable` only uses two cores for the games that Dolphin knows to work with them |
 | Video / Audio | Graphics, Audio, Screen size | The renderer (`3DS GPU` is the usual choice, `Software video` is only for testing), sound, and 4:3 or stretched |
-| Emulator | Frameskip, Bottom screen, VI Skip, Fast square root | See [this fork's settings](#new-settings) |
+| Emulator | Frameskip, Bottom screen, VI Skip, Fast square root, Fast physics | See [this fork's settings](#new-settings) |
 | Emulator | Reset to defaults | Resets all settings and the controls |
 | Controls | | See [this fork's controls](#controller-options) |
 

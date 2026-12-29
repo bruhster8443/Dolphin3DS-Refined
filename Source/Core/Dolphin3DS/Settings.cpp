@@ -468,6 +468,16 @@ void SetFastSquareRoot(bool on)
   Config::SetBase(Config::MAIN_JIT_NATIVE_SQRT, on);
 }
 
+bool GetFastPhysics()
+{
+  return Config::Get(Config::MAIN_JIT_NATIVE_PHYSICS);
+}
+
+void SetFastPhysics(bool on)
+{
+  Config::SetBase(Config::MAIN_JIT_NATIVE_PHYSICS, on);
+}
+
 int GetCPUClock(bool wii)
 {
   const int percent = Config::Get(wii ? WII_CPU_CLOCK : GC_CPU_CLOCK);
@@ -701,6 +711,7 @@ void ResetToDefaults()
   SetStretched(false);
   SetVISkip(false);
   SetFastSquareRoot(false);
+  SetFastPhysics(false);
   SetBottomScreen(true);
   Config::Save();
 }

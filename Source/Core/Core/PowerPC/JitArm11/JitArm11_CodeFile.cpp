@@ -165,6 +165,7 @@ JitArm11::CodeFileHeader JitArm11::MakeCodeFileHeader() const
   add_setting(m_catches_aborts);
   add_setting(m_has_pairs);
   add_setting(m_native_sqrt);
+  add_setting(m_native_physics);
   static_assert(std::tuple_size_v<decltype(JIT_SETTINGS)> + 5 <= 32);
 
   CodeFileHeader header;
