@@ -26,9 +26,11 @@ public:
   Joke& operator=(const Joke&) = delete;
   Joke& operator=(Joke&&) = delete;
 
-  // Once per turn of the game's loop. `game_runs`: it isn't loading, paused or behind a menu; only
-  // that time counts. Returns true when the prank screen starts: the game has to be paused then.
-  bool Update(bool game_runs);
+  // Once per turn of the game's loop. `game_loaded`: the game has got going, also if its menu is
+  // open now; that time counts until the next visit. `game_runs`: it isn't paused or behind a menu;
+  // only then he's on the move. Returns true when the prank screen starts: the game has to be paused
+  // then.
+  bool Update(bool game_loaded, bool game_runs);
 
   bool IsPranking() const { return m_state == State::Prank; }
   // Instead of Update() while IsPranking(), after hidScanInput(). Returns true once SELECT has been

@@ -23,7 +23,7 @@ constexpr int ROW_W = 302;
 constexpr int ROW_H = 37;
 constexpr int ROW_PITCH = 47;
 // A tap below this on the list's footer opens the settings.
-constexpr int SETTINGS_HINT_Y = 218;
+constexpr int SETTINGS_HINT_Y = 207;
 
 // The round button in the bottom-right corner: settings, or back from them.
 constexpr int BUTTON_X = 295;
@@ -1511,10 +1511,12 @@ void MenuView::DrawGameList(UI::Canvas& canvas)
                     NAVY_BRIGHT);
   }
 
-  canvas.FillRect({0, 199, WIDTH, 41}, NAVY);
-  canvas.DrawTextIn({8, 201, 304, 18}, count ? "A: Play   X: Rescan   START: Exit" :
+  canvas.FillRect({0, 189, WIDTH, 51}, NAVY);
+  canvas.DrawTextIn({8, 190, 304, 17}, count ? "A: Play   X: Rescan   START: Exit" :
                                                "X: Rescan   START: Exit",
                     Font::Strong, WHITE_TEXT);
-  canvas.DrawTextIn({8, 219, 304, 18}, "SELECT: Settings", Font::Strong, WHITE_TEXT);
+  canvas.DrawTextIn({8, 207, 304, 17}, "SELECT: Settings", Font::Strong, WHITE_TEXT);
+  canvas.DrawTextIn({8, 225, 304, 13}, "This is a joke. No harm comes to your console.",
+                    Font::Small, SOFT_TEXT, Align::Center);
 }
 }  // namespace Dolphin3DS

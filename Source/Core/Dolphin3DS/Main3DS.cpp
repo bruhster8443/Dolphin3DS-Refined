@@ -908,9 +908,11 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
       break;
 
     Dolphin3DS::Present::PresentPendingFrame();
-    const bool game_runs = !paused && Core::GetState(system) == Core::State::Running &&
-                           Dolphin3DS::Present::GetFrameCount() != frames_before;
-    if (joke->Update(game_runs))
+    const Core::State state = Core::GetState(system);
+    const bool game_loaded = Dolphin3DS::Present::GetFrameCount() != frames_before &&
+                             (state == Core::State::Running || state == Core::State::Paused);
+    const bool game_runs = game_loaded && !paused && state == Core::State::Running;
+    if (joke->Update(game_loaded, game_runs))
     {
       s_menu_open = true;
       Core::SetState(system, Core::State::Paused);

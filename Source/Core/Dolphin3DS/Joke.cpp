@@ -21,18 +21,23 @@ namespace
 constexpr const char* PICTURE_FILE = "romfs:/Joke/him.rgba";
 constexpr const char* SOUND_FILE = "romfs:/Joke/countdown.pcm";  // 16 bit, mono
 
-constexpr int WIDTH = 73;
-constexpr int HEIGHT = 125;
-constexpr size_t PICTURE_SIZE = WIDTH * HEIGHT * 4;
+// The picture's size, and the size that it's drawn with.
+constexpr int PICTURE_WIDTH = 73;
+constexpr int PICTURE_HEIGHT = 125;
+constexpr size_t PICTURE_SIZE = PICTURE_WIDTH * PICTURE_HEIGHT * 4;
+constexpr int WIDTH = 129;
+constexpr int HEIGHT = 220;
 
 constexpr int SCREEN_WIDTH = UI::TOP_WIDTH;
 constexpr int SCREEN_HEIGHT = UI::SCREEN_HEIGHT;
-constexpr int Y = (SCREEN_HEIGHT - HEIGHT) / 2;
+// He stands on the bottom edge.
+constexpr int Y = SCREEN_HEIGHT - HEIGHT;
 // Where he is when all of him has just come in.
 constexpr int ALL_IN_X = SCREEN_WIDTH - WIDTH;
 constexpr int PEEK_X = SCREEN_WIDTH - WIDTH / 2;
 
-constexpr u64 FIRST_WAIT_MS = 30'000;
+constexpr u64 MIN_FIRST_WAIT_MS = 15'000;
+constexpr u64 MAX_FIRST_WAIT_MS = 30'000;
 constexpr u64 MIN_WAIT_MS = 60'000;
 constexpr u64 MAX_WAIT_MS = 180'000;
 // After a visit that couldn't happen.
@@ -61,8 +66,10 @@ constexpr size_t PixelIndex(int x, int y)
 }
 }  // namespace
 
-Joke::Joke() : m_random(static_cast<u32>(svcGetSystemTick())), m_wait_left(FIRST_WAIT_MS)
+Joke::Joke() : m_random(static_cast<u32>(svcGetSystemTick()))
 {
+  m_wait_left =
+      MIN_FIRST_WAIT_MS + m_random() % (MAX_FIRST_WAIT_MS - MIN_FIRST_WAIT_MS + 1);
   std::FILE* const file = std::fopen(PICTURE_FILE, "rb");
   if (!file)
   {
@@ -88,27 +95,30 @@ Joke::~Joke()
   std::free(m_picture);
 }
 
-bool Joke::Update(bool game_runs)
+bool Joke::Update(bool game_loaded, bool game_runs)
 {
   if (!m_picture || m_state == State::Prank)
     return false;
 
   const u64 now = osGetTime();
   // By the clock, so that he's as fast in a slow game. A long gap is the HOME Menu or sleep mode.
-  const u64 passed = game_runs ? std::min<u64>(now - m_last_update, 250) : 0;
+  const u64 since_last = std::min<u64>(now - m_last_update, 250);
   m_last_update = now;
+  // The time until a visit goes on in the game's menu. A visit itself waits there.
+  const u64 passed = game_runs ? since_last : 0;
 
   switch (m_state)
   {
   case State::Waiting:
-    if (passed < m_wait_left)
-    {
-      m_wait_left -= passed;
+    if (game_loaded)
+      m_wait_left -= std::min(since_last, m_wait_left);
+    if (m_wait_left > 0 || !game_runs)
       break;
-    }
     {
       const u32 roll = m_random() % 20;
-      m_visit = roll == 0 ? Visit::Slow : (m_random() & 0x100) != 0 ? Visit::Peek : Visit::Normal;
+      // Until the prank screen has been there, he always comes all the way.
+      const bool peeks = m_has_pranked && (m_random() & 0x100) != 0;
+      m_visit = roll == 0 ? Visit::Slow : peeks ? Visit::Peek : Visit::Normal;
     }
     m_state = State::Preparing;
     m_time = 0;
@@ -180,7 +190,9 @@ void Joke::DrawHim(u32* pixels, int x) const
   {
     for (int dy = 0; dy < HEIGHT; ++dy)
     {
-      const u8* const p = m_picture + (size_t(dy) * WIDTH + dx) * 4;
+      const u8* const p = m_picture + (size_t(dy * PICTURE_HEIGHT / HEIGHT) * PICTURE_WIDTH +
+                                       dx * PICTURE_WIDTH / WIDTH) *
+                                          4;
       const u32 alpha = p[3];
       if (alpha == 0)
         continue;
