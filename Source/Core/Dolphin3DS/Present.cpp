@@ -33,6 +33,10 @@ std::vector<u32> s_staging;
 bool s_frame_ready = false;
 std::atomic<u32> s_frame_count{0};
 bool s_emulation_mode = false;
+bool s_screen_taken = false;
+// The 3DS GPU's frame count at the last picture of the software renderer: as long as that's the
+// same, the software renderer's picture is the newest.
+std::atomic<u32> s_gpu_frames_at_software{0};
 
 void OnFrame(const u8* rgba, u32 width, u32 height, u32 stride,
              const MathUtil::Rectangle<int>& region)
@@ -64,6 +68,7 @@ void OnFrame(const u8* rgba, u32 width, u32 height, u32 stride,
     }
   }
   s_frame_ready = true;
+  s_gpu_frames_at_software = SW::CTRGPU::GetFrameCount();
   s_frame_count.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -118,6 +123,7 @@ void EnterEmulationMode(const std::function<void(UI::Canvas&)>& draw_page)
 
 void LeaveEmulationMode()
 {
+  GiveScreenBack();
   s_emulation_mode = false;
   gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
   s_staging = {};
@@ -125,7 +131,7 @@ void LeaveEmulationMode()
 
 bool PresentPendingFrame()
 {
-  if (!s_emulation_mode)
+  if (!s_emulation_mode || s_screen_taken)
     return false;
 
   {
@@ -137,6 +143,51 @@ bool PresentPendingFrame()
   }
   ShowPixels();
   return true;
+}
+
+void TakeScreen()
+{
+  if (!s_emulation_mode || s_screen_taken)
+    return;
+  s_screen_taken = true;
+  SW::CTRGPU::StartCapture();
+}
+
+bool HasPicture()
+{
+  if (!s_screen_taken)
+    return false;
+  {
+    std::lock_guard lk(s_lock);
+    if (!s_staging.empty() && s_gpu_frames_at_software == SW::CTRGPU::GetFrameCount())
+      return true;
+  }
+  return SW::CTRGPU::HasCapture();
+}
+
+void ShowPicture(const std::function<void(u32*)>& draw_over)
+{
+  if (!HasPicture())
+    return;
+  bool is_software;
+  {
+    std::lock_guard lk(s_lock);
+    is_software = !s_staging.empty() && s_gpu_frames_at_software == SW::CTRGPU::GetFrameCount();
+    if (is_software)
+      std::ranges::copy(s_staging, GetPixels());
+  }
+  if (!is_software && !SW::CTRGPU::CopyCapture(GetPixels()))
+    return;
+  draw_over(GetPixels());
+  ShowPixels();
+}
+
+void GiveScreenBack()
+{
+  if (!s_screen_taken)
+    return;
+  SW::CTRGPU::StopCapture();
+  s_screen_taken = false;
 }
 
 u32 GetFrameCount()

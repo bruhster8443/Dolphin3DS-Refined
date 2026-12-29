@@ -22,6 +22,8 @@ add_executable(dolphin-3ds
   HeapCensus.cpp
   HeapCTR.cpp
   Host.cpp
+  Joke.cpp
+  Joke.h
   Main3DS.cpp
   MbedtlsCTR.cpp
   MemoryMode.cpp
@@ -99,8 +101,8 @@ foreach(_target dolphin-3ds uicommon inputcommon discio imgui implot fmt pugixml
   endif()
 endforeach()
 
-set(DOLPHIN3DS_SHORT_NAME "Dolphin")
-set(DOLPHIN3DS_LONG_NAME "Dolphin3DS")
+set(DOLPHIN3DS_SHORT_NAME "Dolphin 3DS Totally Normal Edition")
+set(DOLPHIN3DS_LONG_NAME "Dolphin 3DS Totally Normal Edition")
 set(DOLPHIN3DS_AUTHOR "Adam Hussain")
 set(DOLPHIN3DS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.png")
 

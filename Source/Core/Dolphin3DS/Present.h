@@ -27,6 +27,17 @@ void LeaveEmulationMode();
 // frame was shown.
 bool PresentPendingFrame();
 
+// Main thread: for drawing over the game. From TakeScreen() on, the game's pictures are put aside
+// instead of going to the screen, and ShowPicture() shows the newest one with something on top, as
+// often as it's called: also more often than the game has new ones. That's also how it is until
+// GiveScreenBack().
+void TakeScreen();
+// Whether there's a picture for ShowPicture() yet: a moment after TakeScreen().
+bool HasPicture();
+// The pixels are the top screen's: column by column, bottom row first, 0xRRGGBBAA.
+void ShowPicture(const std::function<void(u32* pixels)>& draw_over);
+void GiveScreenBack();
+
 // Frames received from the emulator since Initialize().
 u32 GetFrameCount();
 }  // namespace Dolphin3DS::Present

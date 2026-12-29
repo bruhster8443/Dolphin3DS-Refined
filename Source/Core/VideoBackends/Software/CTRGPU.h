@@ -50,6 +50,16 @@ void RequestReport();
 // Whether there is still something to wait for after that. Any thread.
 bool IsReportPending();
 
+// For drawing over the game: from StartCapture() on, PresentEfb() puts its pictures aside (in
+// RGB565) instead of showing them, so that the caller has the top screen to itself. One thread,
+// which isn't the video thread.
+void StartCapture();
+void StopCapture();
+// Whether a picture has arrived.
+bool HasCapture();
+// Writes the newest one as the top screen's pixels (RGBA8). Returns false if there is none.
+bool CopyCapture(u32* pixels);
+
 // Frames shown by the GPU renderer, for the status panel. Any thread.
 u32 GetFrameCount();
 // Whether the GPU renderer is running, and whether the GPU gets the game's vertices. Any thread.

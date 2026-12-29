@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,13 @@ constexpr u32 DISPLAY_TRANSFER_FLAGS =
     GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) |
     GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
 
+// The pictures for StartCapture(): two, so that one is whole while the GPU writes the other.
+constexpr u32 CAPTURE_PIXELS = 240 * 400;
+constexpr u32 CAPTURE_TRANSFER_FLAGS =
+    GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
+    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+
 // A vertex in clip space.
 struct SimpleVertex
 {
@@ -110,6 +118,15 @@ C3D_Tex s_efb_texture;
 bool s_efb_texture_ok = false;
 C3D_RenderTarget* s_efb_target = nullptr;
 C3D_RenderTarget* s_screen_target = nullptr;
+
+// s_capture_lock guards all of these. The video thread allocates and frees the pictures, when the
+// GPU is sure to be done with them.
+std::mutex s_capture_lock;
+bool s_capture_wanted = false;
+std::array<u16*, 2> s_capture_buffers{};
+int s_capture_next = 0;
+const u16* s_capture_pending = nullptr;  // the GPU may still write it
+const u16* s_capture_ready = nullptr;
 C3D_Tex s_white;
 bool s_white_ok = false;
 C3D_Tex s_depth_texture;  // shares the EFB's depth buffer
@@ -245,6 +262,63 @@ void StopUsingGpu()
   s_ok = false;
   s_running.store(false, std::memory_order_relaxed);
   FrameSkip::s_gpu_renderer.store(false, std::memory_order_relaxed);
+}
+
+void FreeCaptureBuffers()
+{
+  for (u16*& buffer : s_capture_buffers)
+  {
+    if (buffer)
+      linearFree(buffer);
+    buffer = nullptr;
+  }
+  s_capture_pending = s_capture_ready = nullptr;
+}
+
+// At the start of showing a picture, when the GPU is done with the one before.
+void UpdateCapture()
+{
+  std::lock_guard lk(s_capture_lock);
+  if (s_capture_wanted && !s_capture_buffers[0])
+  {
+    // Textures need the rest of this memory.
+    constexpr u32 SIZE = CAPTURE_PIXELS * sizeof(u16);
+    constexpr u32 MIN_LEFT = 0x100000;
+    if (linearSpaceFree() < 2 * SIZE + MIN_LEFT)
+      return;
+    for (u16*& buffer : s_capture_buffers)
+      buffer = static_cast<u16*>(linearAlloc(SIZE));
+    if (!s_capture_buffers[0] || !s_capture_buffers[1])
+    {
+      FreeCaptureBuffers();
+      return;
+    }
+    // Without an output, citro3d neither copies the picture to the screen nor swaps.
+    C3D_RenderTargetSetOutput(nullptr, GFX_TOP, GFX_LEFT, 0);
+  }
+  else if (!s_capture_wanted && s_capture_buffers[0])
+  {
+    FreeCaptureBuffers();
+    C3D_RenderTargetSetOutput(s_screen_target, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
+  }
+  if (s_capture_pending)
+    s_capture_ready = std::exchange(s_capture_pending, nullptr);
+}
+
+// After the frame's end: the copy comes after its drawing in the GPU's queue.
+void QueueCapture()
+{
+  std::lock_guard lk(s_capture_lock);
+  if (!s_capture_wanted || !s_capture_buffers[0] || s_is_dead || !TryLockGpu())
+    return;
+  u16* const buffer = s_capture_buffers[s_capture_next];
+  s_capture_next ^= 1;
+  // (libctru's u32 isn't the same type as Dolphin's: see Common/CTR/CTRInclude.h.)
+  GX_DisplayTransfer(static_cast<ctru_u32*>(s_screen_target->frameBuf.colorBuf),
+                     GX_BUFFER_DIM(240, 400), reinterpret_cast<ctru_u32*>(buffer),
+                     GX_BUFFER_DIM(240, 400), CAPTURE_TRANSFER_FLAGS);
+  UnlockGpu();
+  s_capture_pending = buffer;
 }
 
 void FreeRetired()
@@ -402,6 +476,10 @@ void ReleaseAll()
   if (s_is_dead)
     return;
   FreeRetired();
+  {
+    std::lock_guard lk(s_capture_lock);
+    FreeCaptureBuffers();
+  }
   ReleaseTextures();
   ReleaseCopies();
   ResetState();
@@ -994,9 +1072,51 @@ void SetStretched(bool stretched)
   s_stretched = stretched;
 }
 
+void StartCapture()
+{
+  std::lock_guard lk(s_capture_lock);
+  s_capture_wanted = true;
+  // What's there is old.
+  s_capture_pending = s_capture_ready = nullptr;
+}
+
+void StopCapture()
+{
+  std::lock_guard lk(s_capture_lock);
+  s_capture_wanted = false;
+  s_capture_pending = s_capture_ready = nullptr;
+}
+
+bool HasCapture()
+{
+  std::lock_guard lk(s_capture_lock);
+  return s_capture_ready != nullptr;
+}
+
+bool CopyCapture(u32* pixels)
+{
+  std::lock_guard lk(s_capture_lock);
+  if (!s_capture_ready)
+    return false;
+  // The GPU has written it behind the back of the CPU's cache.
+  GSPGPU_InvalidateDataCache(s_capture_ready, CAPTURE_PIXELS * sizeof(u16));
+  for (u32 i = 0; i < CAPTURE_PIXELS; ++i)
+  {
+    const u32 color = s_capture_ready[i];
+    const u32 red = color >> 11;
+    const u32 green = color >> 5 & 0x3F;
+    const u32 blue = color & 0x1F;
+    pixels[i] = (red << 3 | red >> 2) << 24 | (green << 2 | green >> 4) << 16 |
+                (blue << 3 | blue >> 2) << 8 | 0xFF;
+  }
+  return true;
+}
+
 void PresentEfb(const MathUtil::Rectangle<int>& rc)
 {
   ReserveQuads(2);
+  if (!s_is_dead)
+    UpdateCapture();
   SetTarget(Target::Screen);
   SetScissor(nullptr);
   SetFragmentOps(FragmentOps());
@@ -1019,6 +1139,7 @@ void PresentEfb(const MathUtil::Rectangle<int>& rc)
            1.0f - b / TARGET_SIZE);
 
   EndFrame();
+  QueueCapture();
   s_last_picture_size = std::exchange(s_picture_size, 0);
   OnTexturesMayHaveChanged();
   OnKeptPictureEnd();

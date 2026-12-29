@@ -8,6 +8,8 @@ function(dolphin3ds_stage_romfs sys_dir out_dir)
   file(REMOVE_RECURSE "${out_dir}")
   # Themes only hold the Qt UI's icons (~470 files).
   file(COPY "${sys_dir}/" DESTINATION "${out_dir}/Sys" PATTERN "Themes" EXCLUDE)
+  # The picture and the sound of the joke (Joke.cpp).
+  file(COPY "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/joke/" DESTINATION "${out_dir}/Joke")
 endfunction()
 
 if(CMAKE_SCRIPT_MODE_FILE AND DEFINED SYS_DIR AND DEFINED OUT)

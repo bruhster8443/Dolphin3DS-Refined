@@ -62,6 +62,7 @@
 #include "Dolphin3DS/Frontend.h"
 #include "Dolphin3DS/GameList.h"
 #include "Dolphin3DS/GameScreen.h"
+#include "Dolphin3DS/Joke.h"
 #include "Dolphin3DS/MenuView.h"
 #include "Dolphin3DS/TopView.h"
 #include "Dolphin3DS/LogFile.h"
@@ -738,6 +739,8 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   DrawCode::Skipper::SetFile(GetCacheFile(entry, "Boost"));
   JitArm11::SetCodeFile(GetCacheFile(entry, "JIT"), code_checksum);
 
+  // Frames from before this game don't say that it runs.
+  const u32 frames_before = Dolphin3DS::Present::GetFrameCount();
   Common::CTR::BackgroundLog::Start();
   if (!PrepareForGames(wsi) || !BootManager::BootCore(system, std::move(boot), wsi))
   {
@@ -785,6 +788,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   };
   bool is_frozen = false;
   bool paused = false;
+  std::optional<Dolphin3DS::Joke> joke(std::in_place);
   size_t logged_heap_size = 0;
   std::array<u32, 3> last_input_counts{
       Common::CTR::InputDebug::s_device_reads.load(std::memory_order_relaxed),
@@ -798,6 +802,27 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
       continue;
     }
     hidScanInput();
+    // The prank screen has both screens and all buttons to itself.
+    if (joke->IsPranking())
+    {
+      if (joke->UpdatePrank())
+      {
+        s_menu_open = false;
+        Core::SetState(system, Core::State::Running);
+        paused = false;
+        select_button.Reset();
+        view.Resume();
+        monitor->Resume();
+        last_tick = osGetTime();
+      }
+      Core::HostDispatchJobs(system);
+      if (Core::IsUninitialized(system))
+        break;
+      if (paused && Core::GetState(system) == Core::State::Running)
+        Core::SetState(system, Core::State::Paused);
+      gspWaitForVBlank();
+      continue;
+    }
     using Action = Dolphin3DS::MenuView::Action;
     Dolphin3DS::MenuView::Input input = Menu::ReadInput();
     // SELECT: a tap opens the menu, holding it stops the game. While the menu is up, it closes it.
@@ -883,6 +908,14 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
       break;
 
     Dolphin3DS::Present::PresentPendingFrame();
+    const bool game_runs = !paused && Core::GetState(system) == Core::State::Running &&
+                           Dolphin3DS::Present::GetFrameCount() != frames_before;
+    if (joke->Update(game_runs))
+    {
+      s_menu_open = true;
+      Core::SetState(system, Core::State::Paused);
+      paused = true;
+    }
     // The settings may have been opened before the game could be paused.
     if (paused && Core::GetState(system) == Core::State::Running)
       Core::SetState(system, Core::State::Paused);
@@ -909,6 +942,8 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     gspWaitForVBlank();
   }
 
+  // (This gives the top screen back.)
+  joke.reset();
   s_menu_open = false;
   if (paused)
     Core::SetState(system, Core::State::Running);

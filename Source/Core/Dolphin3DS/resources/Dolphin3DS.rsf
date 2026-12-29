@@ -4,12 +4,12 @@
 # starts, and the system itself keeps only 46 MiB). Change it to 124MB if the HOME Menu or system
 # applets misbehave. CpuSpeed 804MHz + EnableL2Cache turn on the New 3DS speedups and
 # CanAccessCore2 lets the emulated CPU thread run on the second application core.
-# UniqueId 0xD31F0 must match Dolphin3DS::AppJump::CIA_TITLE_ID (0x000400000D31F000).
+# UniqueId 0xD31F7: not the one of Dolphin3DS (0xD31F0), so that both can be installed.
 # Based on the standard homebrew makerom template.
 
 BasicInfo:
   Title                   : Dolphin3DS
-  ProductCode             : CTR-H-D3DS
+  ProductCode             : CTR-H-JOKE
   Logo                    : Homebrew
 
 RomFs:
@@ -19,7 +19,7 @@ RomFs:
 
 TitleInfo:
   Category                : Application
-  UniqueId                : 0xD31F0
+  UniqueId                : 0xD31F7
 
 Option:
   UseOnSD                 : true # true if App is to be installed to SD

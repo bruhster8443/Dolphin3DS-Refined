@@ -8,6 +8,7 @@ Everything that makes an app for the 3DS out of Dolphin's libraries: what Dolphi
 | --- | --- |
 | `Main3DS.cpp` | Starts everything, runs a game, and measures what takes the time |
 | `Menu.cpp` | What there is to do without a game: the list of games, the settings, questions and errors |
+| `Joke.cpp` | The joke of this edition: someone slides across the top screen |
 | `GameList.cpp` | Finds the games, and reads their names and banners |
 | `BusyScreen.cpp` | The bottom screen while the app itself is busy. If a step takes too long, it tells which file it's waiting for |
 | `GameScreen.cpp` | The bottom screen while a game runs. It's drawn on the helper core, so that the game doesn't have to wait for it |
