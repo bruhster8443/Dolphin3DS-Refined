@@ -353,6 +353,11 @@ std::optional<GameList::Entry> ChooseGame()
   return std::make_unique<MainMenu>()->Run();
 }
 
+void SetLastGame(std::string path)
+{
+  s_last_game = std::move(path);
+}
+
 void DrawGamePage(UI::Canvas& canvas, const GameList::Entry& game)
 {
   const auto screen = std::make_unique<TopScreen>();

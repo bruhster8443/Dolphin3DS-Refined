@@ -664,6 +664,12 @@ void LogCardUse(std::string_view what, u64 start)
 
 bool s_is_ready_for_games = false;
 
+// Says that the app has restarted itself after a game, and which game that was.
+std::string RestartNotePath()
+{
+  return File::GetUserPath(D_CACHE_IDX) + "restart.txt";
+}
+
 // Does what the first game needs, but not the list of games. Returns false if something is missing.
 // (Tools/Dolphin3DS/elf/start.cpp looks for this function in the finished app.)
 [[gnu::noinline]] bool PrepareForGames(const WindowSystemInfo& wsi)
@@ -686,7 +692,8 @@ bool s_is_ready_for_games = false;
   return true;
 }
 
-void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& wsi)
+// Returns false if the game never started.
+bool RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& wsi)
 {
   namespace Menu = Dolphin3DS::Menu;
   auto& system = Core::System::GetInstance();
@@ -696,7 +703,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
   {
     Menu::ShowError("This file can't be read", Dolphin3DS::Storage::GetVisiblePath(entry.path),
                     {"B", "Back"}, KEY_B);
-    return;
+    return false;
   }
 
   // A .dol or .elf file says itself which console it's for.
@@ -748,7 +755,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     Menu::ShowGame(entry);
     Menu::ShowError("The game didn't start", Dolphin3DS::Messages::GetNewestProblem(),
                     {"B", "Back"}, KEY_B);
-    return;
+    return false;
   }
 
   // Speed is measured from emulated CPU time here rather than from Dolphin's own speed meter,
@@ -952,6 +959,7 @@ void RunGame(const Dolphin3DS::GameList::Entry& entry, const WindowSystemInfo& w
     Menu::ShowGame(entry);
     Menu::ShowError("The game has stopped", problem, {"B", "Back"}, KEY_B);
   }
+  return true;
 }
 
 // Does only what the list of games needs: the SD card takes several milliseconds for each request.
@@ -976,6 +984,13 @@ bool StartDolphin(u64 start)
       Storage::LookInto(Settings::ConfigDir());
       UICommon::Init();
       Dolphin3DS::LogFile::ListenToLog();
+      if (std::string game;
+          File::Exists(RestartNotePath()) && File::ReadFileToString(RestartNotePath(), game))
+      {
+        File::Delete(RestartNotePath());
+        Dolphin3DS::LogFile::KeepOldFile();
+        Dolphin3DS::Menu::SetLastGame(std::move(game));
+      }
       Dolphin3DS::Messages::ListenToLog();
       Settings::ApplyDefaultsOnce();
       Dolphin3DS::Present::Initialize();
@@ -1000,8 +1015,7 @@ void StopDolphin()
   s_is_ready_for_games = false;
 }
 
-// Shows the menu until the user starts a game, which is returned, or leaves Dolphin3DS.
-std::optional<Dolphin3DS::GameList::Entry> ChooseGame()
+void WarnIfCardWasFull()
 {
   if (Dolphin3DS::Storage::WasCardFull())
   {
@@ -1011,7 +1025,23 @@ std::optional<Dolphin3DS::GameList::Entry> ChooseGame()
         "or you can lose your progress in games.",
         {"A", "OK"}, KEY_A);
   }
+}
+
+// Shows the menu until the user starts a game, which is returned, or leaves Dolphin3DS.
+std::optional<Dolphin3DS::GameList::Entry> ChooseGame()
+{
+  WarnIfCardWasFull();
   return Dolphin3DS::Menu::ChooseGame();
+}
+
+// A game leaves the memory in pieces, and the system doesn't get back what the heap has taken. So
+// the next game would start with much less, and could run out. The app starts again instead, once
+// it has ended.
+void PrepareRestart(const Dolphin3DS::GameList::Entry& game)
+{
+  WarnIfCardWasFull();
+  File::WriteStringToFile(RestartNotePath(), game.path);
+  aptSetChainloaderToSelf();
 }
 }  // namespace
 
@@ -1044,7 +1074,14 @@ int main()
     WindowSystemInfo wsi;
     wsi.type = WindowSystemType::Headless;
     while (const std::optional<Dolphin3DS::GameList::Entry> game = ChooseGame())
-      RunGame(*game, wsi);
+    {
+      if (!RunGame(*game, wsi))
+        continue;
+      // (Not if the game ended because the app is being closed.)
+      if (!aptShouldClose())
+        PrepareRestart(*game);
+      break;
+    }
     StopDolphin();
   }
 

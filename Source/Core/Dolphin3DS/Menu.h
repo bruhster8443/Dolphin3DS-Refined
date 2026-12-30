@@ -19,6 +19,8 @@ namespace Dolphin3DS::Menu
 // Shows the games and the settings until the user starts a game, which is returned, or leaves
 // Dolphin3DS.
 std::optional<GameList::Entry> ChooseGame();
+// The game that the list starts at, by its path: the one from before the app restarted itself.
+void SetLastGame(std::string path);
 
 // The bottom screen's menu, which also shows the panel and settings of a running game.
 MenuView& View();

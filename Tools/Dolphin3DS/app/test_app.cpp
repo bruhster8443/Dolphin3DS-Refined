@@ -87,7 +87,10 @@ void Run(const std::string& name, const std::function<void()>& script, int expec
     alarm(30);
     SetMemory(178);
     Start(script);
-    const int exit_code = RunApp();
+    int exit_code = RunApp();
+    // After a game, the app starts again.
+    while (exit_code == 0 && TakeRestart())
+      exit_code = RunApp();
     std::fflush(stdout);
     std::_Exit(exit_code);
   }
@@ -311,6 +314,16 @@ void TestLog()
     StopGame();
     Press(KEY_START);
   });
+  Write(LOG_FILE, "The last game\n");
+  Write(ROOT + "Cache/restart.txt", "sdmc:/3ds/Dolphin/Games/sonic.iso");
+  Run("A start after the app has restarted itself", [] {
+    Wait(2);
+    ERROR_LOG_FMT(COMMON, "This is after the restart");
+    const std::string log = WaitForLog("This is after the restart");
+    Check(log.contains("The last game"), "The log has to stay when the app restarts itself");
+    Press(KEY_START);
+  });
+  Check(!fs::exists(ROOT + "Cache/restart.txt"), "The note about the restart has to be gone");
   Run("An error before the first game", [] {
     Wait(2);
     ERROR_LOG_FMT(COMMON, "This is an error");

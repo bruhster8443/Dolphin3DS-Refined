@@ -43,6 +43,13 @@ public:
     threadFree(m_thread);
   }
 
+  // Has to come before the thread starts.
+  void KeepOldFile()
+  {
+    std::lock_guard lk(m_lock);
+    m_keeps_old_file = true;
+  }
+
   // The thread begins with that.
   void DeleteOldFile()
   {
@@ -92,7 +99,8 @@ private:
   void Run()
   {
     // It's about an earlier session.
-    File::Delete(m_path, File::IfAbsentBehavior::NoConsoleWarning);
+    if (!m_keeps_old_file)
+      File::Delete(m_path, File::IfAbsentBehavior::NoConsoleWarning);
     while (!m_is_open.IsSet())
     {
       if (m_is_ending.IsSet())
@@ -103,7 +111,7 @@ private:
     // (If this doesn't work, there's no log.)
     File::CreateFullPath(m_path);
     std::ofstream file;
-    File::OpenFStream(file, m_path, std::ios::out | std::ios::trunc);
+    File::OpenFStream(file, m_path, std::ios::out | (m_keeps_old_file ? std::ios::app : std::ios::trunc));
     while (true)
     {
       const bool is_ending = m_is_ending.IsSet();
@@ -130,6 +138,8 @@ private:
   Common::Event m_changed;
   Common::Flag m_is_open;
   Common::Flag m_is_ending;
+  // Not changed any more once the thread runs.
+  bool m_keeps_old_file = false;
 };
 
 // Belongs to Dolphin's LogManager.
@@ -145,6 +155,11 @@ void ListenToLog()
   s_listener = listener.get();
   log_manager->RegisterListener(Common::Log::LogListener::FILE_LISTENER, std::move(listener));
   log_manager->EnableListener(Common::Log::LogListener::FILE_LISTENER, true);
+}
+
+void KeepOldFile()
+{
+  s_listener->KeepOldFile();
 }
 
 void DeleteOldFile()

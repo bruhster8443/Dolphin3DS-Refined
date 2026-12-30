@@ -26,6 +26,9 @@ void SetMemoryForThreads(bool exists);
 // buttons, it waits until the script knows what happens in the next frame.
 void Start(std::function<void()> script);
 
+// Whether the app has asked to be started again when it ends. Only says so once.
+bool TakeRestart();
+
 // These are for the script.
 
 // Lets the app go on for some frames with these buttons held down.

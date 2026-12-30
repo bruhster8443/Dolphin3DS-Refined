@@ -7,7 +7,7 @@
 // games, so that problems can be reported along with what led up to them.
 //
 // The file has only one session. The one of the last session is deleted as soon as the app has
-// started. A new one is made when the first game starts, or when there's an error before that, with
+// started, unless the app has restarted itself after a game. A new one is made when the first game starts, or when there's an error before that, with
 // everything that has been logged until then.
 //
 // A thread on another core writes it, as the SD card takes about a hundredth of a second for each
@@ -16,6 +16,9 @@ namespace Dolphin3DS::LogFile
 {
 // Call while Dolphin's LogManager is there, that is, between UICommon::Init() and Shutdown().
 void ListenToLog();
+// Goes on with the file that's there, after the app has restarted itself. Call right after
+// ListenToLog().
+void KeepOldFile();
 // These have to come after ListenToLog(), and only do something once.
 // Deletes the file of the last session. Call when nobody waits for the SD card any more.
 void DeleteOldFile();

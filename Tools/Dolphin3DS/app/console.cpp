@@ -53,6 +53,7 @@ bool s_is_scripts_turn = false;
 std::thread s_script;
 
 std::atomic<bool> s_is_closed = false;
+bool s_restarts = false;
 aptHookCookie* s_apt_hook = nullptr;
 
 // Milliseconds.
@@ -86,6 +87,11 @@ void NextFrame()
   s_changed.wait(lk, [] { return s_is_scripts_turn; });
 }
 }  // namespace
+
+bool TakeRestart()
+{
+  return std::exchange(s_restarts, false);
+}
 
 void SetMemory(u32 megabytes)
 {
@@ -397,6 +403,11 @@ bool aptMainLoop()
 bool aptShouldClose()
 {
   return s_is_closed;
+}
+
+void aptSetChainloaderToSelf()
+{
+  s_restarts = true;
 }
 
 void aptHook(aptHookCookie* cookie, aptHookFn callback, void* param)
