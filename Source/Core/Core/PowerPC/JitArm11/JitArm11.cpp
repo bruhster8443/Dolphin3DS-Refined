@@ -283,6 +283,7 @@ bool JitArm11::Init()
   m_num_known_loops = 0;
   m_num_native_routines = 0;
   m_num_native_rotations = 0;
+  m_num_native_impulses = 0;
   m_num_own_rounds = 0;
   m_gqr_failures.clear();
   m_samples.clear();
@@ -958,7 +959,8 @@ bool JitArm11::CompileBlock(u32 address, CodeRing* ring, size_t room)
                                      .trusts_returns = m_follows_convention,
                                      .passes_interrupt_switches = CanPassInterruptSwitches(),
                                      .native_starts = {m_native_sqrt ? SQRT_FIRST : 0,
-                                                       m_native_physics ? ROTATION_FIRST : 0},
+                                                       m_native_physics ? ROTATION_FIRST : 0,
+                                                       m_native_physics ? IMPULSE_FIRST : 0},
                                      .is_native = &m_is_native}) :
           analyzer.Analyze(address, &code_block, &m_code_buffer, m_code_buffer.size());
   if (code_block.m_memory_exception)

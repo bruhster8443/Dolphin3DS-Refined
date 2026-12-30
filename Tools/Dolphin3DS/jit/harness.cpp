@@ -353,6 +353,7 @@ struct HarnessAccess
     return JitArm11::RunRotation(&j, function) != 0;
   }
   static u32 GetNativeRotations(JitArm11& j) { return j.m_num_native_rotations; }
+  static u32 GetNativeImpulses(JitArm11& j) { return j.m_num_native_impulses; }
   static void RebuildHostPageTable(JitArm11& j) { j.RebuildHostPageTable(); }
   static int CheckSquareRoot(JitArm11& j, u32 a)
   {

@@ -1283,16 +1283,21 @@ private:
   bool IsSquareRoot(u32 address, UGeckoInstruction first) const;
   bool HasSquareRootCode(u32 address) const;
   bool IsRotation(u32 address, UGeckoInstruction first) const;
+  static constexpr u32 IMPULSE_FIRST = 0x9421ff20;  // stwu r1, -224(r1)
+  bool IsImpulse(u32 address, UGeckoInstruction first) const;
+  bool AddImpulseCode(u32 address);
   // For PPCAnalyzer::PathRules.
   const std::function<bool(u32)> m_is_native = [this](u32 address) {
     return IsSquareRoot(address, UGeckoInstruction{SQRT_FIRST}) ||
-           IsRotation(address, UGeckoInstruction{ROTATION_FIRST});
+           IsRotation(address, UGeckoInstruction{ROTATION_FIRST}) ||
+           IsImpulse(address, UGeckoInstruction{IMPULSE_FIRST});
   };
   void CompileNativeRoutine();
   // Has the block go if something else comes to the place of this code.
   bool AddNativeCode(u32 address, u32 num_instructions);
   static u32 RunSquareRoot(JitArm11* jit, s32 one_offset);
   static u32 RunRotation(JitArm11* jit, u32 function);
+  static u32 RunImpulse(JitArm11* jit, u32 function);
 
   // --- Block exits (JitArm11.cpp) ---
 
@@ -1850,6 +1855,7 @@ private:
   u32 m_num_known_loops = 0;
   u32 m_num_native_routines = 0;
   u32 m_num_native_rotations = 0;
+  u32 m_num_native_impulses = 0;
   u32 m_num_own_rounds = 0;
 
   // GQRs the block has checked, and the values it's compiled for.

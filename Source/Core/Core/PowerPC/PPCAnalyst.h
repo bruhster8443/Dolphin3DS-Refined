@@ -352,12 +352,14 @@ public:
     bool passes_interrupt_switches;
     // Functions that the JIT has something better for, but only at the start of a block: none goes
     // on into them. Their first instructions (0: there are none), and what says whether it's one.
-    std::array<u32, 2> native_starts{};
+    std::array<u32, 3> native_starts{};
     const std::function<bool(u32)>* is_native = nullptr;
 
     bool IsNative(u32 address, UGeckoInstruction first) const
     {
-      return (first.hex == native_starts[0] || first.hex == native_starts[1]) && is_native &&
+      return (first.hex == native_starts[0] || first.hex == native_starts[1] ||
+              first.hex == native_starts[2]) &&
+             is_native &&
              (*is_native)(address);
     }
   };

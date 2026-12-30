@@ -7,14 +7,16 @@
 // - The square root of the C library (fdlibm's __ieee754_sqrt), which finds its result bit by bit with
 //   integers. Wii Sports spends much of its time in it.
 // - From the physics of Wii Sports, which more than half of the time goes to in bowling: what makes
-//   the axes of a rotation perpendicular again. Of this one, only what functions have to leave as it
-//   is comes out the same: neither the registers that they may change nor their old stack frames.
+//   the axes of a rotation perpendicular again, and what an impulse of a collision (with friction)
+//   does to a body. Of these, only what functions have to leave as it is comes out the same: neither
+//   the registers that they may change nor their old stack frames.
 //
 // Such a function always gets a block of its own: PPCAnalyzer doesn't go on into it, or callers
 // would have the slow code in their blocks.
 
 #include "Core/PowerPC/JitArm11/JitArm11.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -62,6 +64,82 @@ u32 CountOnes(u32 value)
   value = (value & 0x33333333) + ((value >> 2) & 0x33333333);
   value = (value + (value >> 4)) & 0x0f0f0f0f;
   return (value * 0x01010101) >> 24;
+}
+
+// What the function finds for a positive, normal number, and how long it takes.
+struct SquareRoot
+{
+  u64 root;       // of 54 bits, not rounded
+  s64 remainder;  // zero if the root is exact
+  u32 r12;        // the root as the function rounds it: the higher half
+  u32 r10;        // and the lower one
+  u32 cycles;
+};
+
+SquareRoot FindSquareRoot(u64 x)
+{
+  // The function finds a root of 54 bits, one after the other: 22 of them in r12 (from 1 to 2 in
+  // fixed point), and then 32 in r10. What it leaves in the registers follows from that root and
+  // from what remains.
+  const u32 r3 = static_cast<u32>(x >> 52);
+  const u32 is_odd = (r3 - 1023) & 1;
+  const u64 mantissa = ((x & 0x000fffffffffffff) | 0x0010000000000000) << is_odd;
+  // The CPU's root has 53 bits, rounded in one way or another. The remainder says if the one of 54
+  // bits is next to it. It's far smaller than 2^63, so the lowest 64 bits are enough for it.
+  u64 root = ((std::bit_cast<u64>(HostSquareRoot(std::bit_cast<double>(x))) & 0x000fffffffffffff) |
+              0x0010000000000000)
+             << 1;
+  s64 remainder = static_cast<s64>((mantissa << 54) - root * root);
+  while (remainder < 0)
+  {
+    remainder += static_cast<s64>(2 * root - 1);
+    --root;
+  }
+  while (remainder > static_cast<s64>(2 * root))
+  {
+    remainder -= static_cast<s64>(2 * root + 1);
+    ++root;
+  }
+
+  u32 r12 = static_cast<u32>(root >> 32);
+  u32 r10 = static_cast<u32>(root);
+
+  // How many cycles the function takes: the instructions that it would have run, one cycle each.
+  // (The numbers in the comments are offsets into it.) The only thing that's not exact is how
+  // often a subtraction in the second loop borrows, which would need the loop: every other time.
+  // Then there are the comparisons of its first words that end in a draw, but those are rare.
+  const u32 first_ones = CountOnes(r12);
+  const u32 second_ones = CountOnes(r10);
+  u32 cycles = 8 + 2 + 2 + 5 + 4 * is_odd + 4 + 6;       // 0x00 to 0xec
+  cycles += 22 * (2 + 3 + 5) + 3 * first_ones + 2 + 2;   // 0x104 to 0x138
+  cycles += 32 * (2 + 4 + 5 + 1) + 9 * second_ones + 4;  // 0x140 to 0x1b0
+  cycles += second_ones / 2;                             // 0x188
+  if ((r10 & 0x80000000) != 0)
+    cycles += 3;  // 0x170, 0x178
+  if ((r10 & 0x40000000) != 0)
+    cycles += 2 * CountOnes(r10 & 0x3fffffff);  // 0x170
+
+  if (remainder != 0)
+  {
+    cycles += 5;  // 0x1b8
+    cycles += 4;  // 0x1cc
+    if (r10 == 0xffffffff)
+    {
+      r10 = 0;
+      r12 += 1;
+      cycles += 3;  // 0x1dc
+    }
+    else
+    {
+      r10 += r10 & 1;
+      cycles += 2 + 2;  // 0x1e8, 0x204
+    }
+  }
+  cycles += 6;  // 0x20c
+  if ((r12 & 1) == 1)
+    cycles += 1;  // 0x224
+  cycles += 8;    // 0x228
+  return {root, remainder, r12, r10, cycles};
 }
 }  // namespace
 
@@ -162,6 +240,85 @@ bool JitArm11::IsRotation(u32 address, UGeckoInstruction first) const
          HasSquareRootCode(GetBranchTarget(analyzer, wrapper));
 }
 
+namespace
+{
+constexpr u32 IMPULSE_INSTRUCTIONS = 192;
+constexpr u32 IMPULSE_CHECKSUM = 0xc7e60d90;
+// What it calls: what turns the body faster or slower, what limits its speed, what finds how an
+// impulse at a point works, and the compiler's functions that save and restore registers.
+constexpr u32 APPLY_INSTRUCTIONS = 246;
+constexpr u32 APPLY_CHECKSUM = 0xec56d9e3;
+constexpr u32 LIMIT_INSTRUCTIONS = 31;
+constexpr u32 LIMIT_CHECKSUM = 0x2584ed81;
+constexpr u32 RESPONSE_INSTRUCTIONS = 174;
+constexpr u32 RESPONSE_CHECKSUM = 0xea3db4c1;
+constexpr u32 SAVE_INSTRUCTIONS = 6;
+constexpr u32 SAVE_CHECKSUM = 0x8c15224d;
+constexpr u32 RESTORE_CHECKSUM = 0xa887daf5;
+// Where the calls are.
+constexpr u32 IMPULSE_SAVE_CALL = 12;
+constexpr std::array<u32, 3> IMPULSE_SQRT_CALLS{39, 90, 128};
+constexpr std::array<u32, 2> IMPULSE_LIMIT_CALLS{99, 124};
+constexpr u32 IMPULSE_APPLY_CALL = 177;
+constexpr u32 IMPULSE_RESTORE_CALL = 187;
+constexpr u32 APPLY_RESPONSE_CALL = 27;
+constexpr std::array<u32, 2> RESPONSE_SQRT_CALLS{36, 93};
+// Where the constants get loaded from small data.
+constexpr u32 IMPULSE_ONE_INDEX = 13;
+constexpr u32 IMPULSE_ZERO_INDEX = 17;
+constexpr u32 IMPULSE_SCALE_INDEX = 29;
+constexpr u32 IMPULSE_SHORT_INDEX = 41;
+constexpr u32 IMPULSE_SLIDE_INDEX = 50;
+}  // namespace
+
+bool JitArm11::IsImpulse(u32 address, UGeckoInstruction first) const
+{
+  if (first.hex != IMPULSE_FIRST || !m_native_physics) [[likely]]
+    return false;
+  if (!HasChecksum<IMPULSE_INSTRUCTIONS>(analyzer, address, IMPULSE_CHECKSUM))
+    return false;
+  const auto get_target = [&](u32 function, u32 index) {
+    return GetBranchTarget(analyzer, function + index * sizeof(u32));
+  };
+  const u32 wrapper = get_target(address, IMPULSE_SQRT_CALLS[0]);
+  const u32 limit = get_target(address, IMPULSE_LIMIT_CALLS[0]);
+  const u32 apply = get_target(address, IMPULSE_APPLY_CALL);
+  const u32 response = get_target(apply, APPLY_RESPONSE_CALL);
+  if (get_target(address, IMPULSE_SQRT_CALLS[1]) != wrapper ||
+      get_target(address, IMPULSE_SQRT_CALLS[2]) != wrapper ||
+      get_target(response, RESPONSE_SQRT_CALLS[0]) != wrapper ||
+      get_target(response, RESPONSE_SQRT_CALLS[1]) != wrapper ||
+      get_target(address, IMPULSE_LIMIT_CALLS[1]) != limit)
+  {
+    return false;
+  }
+  return HasChecksum<APPLY_INSTRUCTIONS>(analyzer, apply, APPLY_CHECKSUM) &&
+         HasChecksum<LIMIT_INSTRUCTIONS>(analyzer, limit, LIMIT_CHECKSUM) &&
+         HasChecksum<RESPONSE_INSTRUCTIONS>(analyzer, response, RESPONSE_CHECKSUM) &&
+         HasChecksum<SAVE_INSTRUCTIONS>(analyzer, get_target(address, IMPULSE_SAVE_CALL),
+                                        SAVE_CHECKSUM) &&
+         HasChecksum<SAVE_INSTRUCTIONS>(analyzer, get_target(address, IMPULSE_RESTORE_CALL),
+                                        RESTORE_CHECKSUM) &&
+         HasSquareRootCode(GetBranchTarget(analyzer, wrapper));
+}
+
+bool JitArm11::AddImpulseCode(u32 address)
+{
+  const auto get_target = [&](u32 function, u32 index) {
+    return GetBranchTarget(analyzer, function + index * sizeof(u32));
+  };
+  const u32 wrapper = get_target(address, IMPULSE_SQRT_CALLS[0]);
+  const u32 apply = get_target(address, IMPULSE_APPLY_CALL);
+  return AddNativeCode(address, IMPULSE_INSTRUCTIONS) &&
+         AddNativeCode(apply, APPLY_INSTRUCTIONS) &&
+         AddNativeCode(get_target(address, IMPULSE_LIMIT_CALLS[0]), LIMIT_INSTRUCTIONS) &&
+         AddNativeCode(get_target(apply, APPLY_RESPONSE_CALL), RESPONSE_INSTRUCTIONS) &&
+         AddNativeCode(get_target(address, IMPULSE_SAVE_CALL), SAVE_INSTRUCTIONS) &&
+         AddNativeCode(get_target(address, IMPULSE_RESTORE_CALL), SAVE_INSTRUCTIONS) &&
+         AddNativeCode(wrapper, 1) &&
+         AddNativeCode(GetBranchTarget(analyzer, wrapper), SQRT_INSTRUCTIONS);
+}
+
 bool JitArm11::AddNativeCode(u32 address, u32 num_instructions)
 {
   const u32 size = num_instructions * sizeof(u32);
@@ -207,6 +364,13 @@ void JitArm11::CompileNativeRoutine()
       return;
     }
     routine = reinterpret_cast<const void*>(&JitArm11::RunRotation);
+    argument = function;
+  }
+  else if (!m_accurate_fmadds && !m_fprf && IsImpulse(function, m_code_buffer[0].inst))
+  {
+    if (!AddImpulseCode(function))
+      return;
+    routine = reinterpret_cast<const void*>(&JitArm11::RunImpulse);
     argument = function;
   }
   else
@@ -257,79 +421,24 @@ u32 JitArm11::RunSquareRoot(JitArm11* jit, s32 one_offset)
   if (static_cast<u32>(one[0]) != 0x3ff00000 || static_cast<u32>(one[1]) != 0)
     return 0;
 
-  // The function finds a root of 54 bits, one after the other: 22 of them in r12 (from 1 to 2 in
-  // fixed point), and then 32 in r10. What it leaves in the registers follows from that root and
-  // from what remains.
+  const SquareRoot result = FindSquareRoot(x);
   const u32 r3 = hx >> 20;
-  const u32 is_odd = (r3 - 1023) & 1;
-  const u64 mantissa = ((x & 0x000fffffffffffff) | 0x0010000000000000) << is_odd;
-  // The CPU's root has 53 bits, rounded in one way or another. The remainder says if the one of 54
-  // bits is next to it. It's far smaller than 2^63, so the lowest 64 bits are enough for it.
-  u64 root = ((std::bit_cast<u64>(HostSquareRoot(std::bit_cast<double>(x))) & 0x000fffffffffffff) |
-              0x0010000000000000)
-             << 1;
-  s64 remainder = static_cast<s64>((mantissa << 54) - root * root);
-  while (remainder < 0)
-  {
-    remainder += static_cast<s64>(2 * root - 1);
-    --root;
-  }
-  while (remainder > static_cast<s64>(2 * root))
-  {
-    remainder -= static_cast<s64>(2 * root + 1);
-    ++root;
-  }
-
-  u32 r12 = static_cast<u32>(root >> 32);
-  u32 r10 = static_cast<u32>(root);
-  const u32 r6 = static_cast<u32>(static_cast<u64>(remainder) >> 31);
+  const u64 root = result.root;
+  const u32 r6 = static_cast<u32>(static_cast<u64>(result.remainder) >> 31);
   const u32 r9 = static_cast<u32>(root << 1);
   const u32 r11 = static_cast<u32>(root >> 31);
   const u32 r8 = static_cast<u32>((root & ~u64{1}) << 1) + 1;
+  const u32 r10 = result.r10;
+  const u32 r12 = result.r12;
+  const u32 cycles = result.cycles;
 
-  // How many cycles the function takes: the instructions that it would have run, one cycle each.
-  // (The numbers in the comments are offsets into it.) The only thing that's not exact is how
-  // often a subtraction in the second loop borrows, which would need the loop: every other time.
-  // Then there are the comparisons of its first words that end in a draw, but those are rare.
-  const u32 first_ones = CountOnes(r12);
-  const u32 second_ones = CountOnes(r10);
-  u32 cycles = 8 + 2 + 2 + 5 + 4 * is_odd + 4 + 6;       // 0x00 to 0xec
-  cycles += 22 * (2 + 3 + 5) + 3 * first_ones + 2 + 2;   // 0x104 to 0x138
-  cycles += 32 * (2 + 4 + 5 + 1) + 9 * second_ones + 4;  // 0x140 to 0x1b0
-  cycles += second_ones / 2;                             // 0x188
-  if ((r10 & 0x80000000) != 0)
-    cycles += 3;  // 0x170, 0x178
-  if ((r10 & 0x40000000) != 0)
-    cycles += 2 * CountOnes(r10 & 0x3fffffff);  // 0x170
-
-  const bool inexact = remainder != 0;
-  if (inexact)
-  {
-    cycles += 5;  // 0x1b8
-    cycles += 4;  // 0x1cc
-    if (r10 == 0xffffffff)
-    {
-      r10 = 0;
-      r12 += 1;
-      cycles += 3;  // 0x1dc
-    }
-    else
-    {
-      r10 += r10 & 1;
-      cycles += 2 + 2;  // 0x1e8, 0x204
-    }
-  }
-  cycles += 6;  // 0x20c
+  const bool inexact = result.remainder != 0;
   u32 r0 = r12 & 1;
   u32 r4 = static_cast<u32>(static_cast<s32>(r12) >> 1) + 0x3fe00000;
   const u32 compared = r0;
   u32 r5 = r10 >> 1;
   if (r0 == 1)
-  {
     r5 |= 0x80000000;
-    cycles += 1;  // 0x224
-  }
-  cycles += 8;  // 0x228
   r0 = std::rotl(r3 - 1023, 19) & 0xfff00000;
   r4 += r0;
 
@@ -536,5 +645,383 @@ u32 JitArm11::RunRotation(JitArm11* jit, u32 function)
   // (Events may be late then, see above.)
   state.downcount -= cycles;
   ++jit->m_num_native_rotations;
+  return 1;
+}
+
+namespace
+{
+// One cycle for each instruction, but 17 for a division and 2 for mtlr. Not counted here are the
+// square roots, and what's skipped.
+namespace ImpulseCycles
+{
+constexpr u32 ENTRY = 56 + SAVE_INSTRUCTIONS;  // up to the length of the direction
+constexpr u32 TOO_SHORT = 5;
+constexpr u32 SPLIT = 59;        // the parts of the arm along and across the direction
+constexpr u32 NO_SLIDE = 2;      // (nothing across)
+constexpr u32 SLIDE = 2;         // and the square root
+constexpr u32 COMPARE = 3;
+constexpr u32 ALONG = 2;         // nothing across, so the impulse is taken as it is
+constexpr u32 ALONG_LIMIT = 4;
+constexpr u32 FACTOR = 4;
+constexpr u32 FACTOR_POSITIVE = 2;
+constexpr u32 FACTOR_ABOVE_ONE = 1;
+constexpr u32 SCALE = 14;
+constexpr u32 SCALE_LIMIT = 3;
+constexpr u32 TURNS = 2;
+constexpr u32 TURN = 67;
+constexpr u32 APPLY = 259;
+constexpr u32 RESPONSE_HEAD = 41;
+constexpr u32 RESPONSE_NONE = 20;
+constexpr u32 RESPONSE = 127;
+constexpr u32 RESPONSE_END = 19;
+constexpr u32 END = 15 + SAVE_INSTRUCTIONS;
+}  // namespace ImpulseCycles
+
+// What the game's sqrt() returns, as a single, and how long it takes: its jump to
+// __ieee754_sqrt() and that one. The argument has to be positive or zero, and usual.
+struct Root
+{
+  float value;
+  u32 cycles;
+};
+
+Root GameSquareRoot(float x)
+{
+  if (x == 0)
+    return {x, 1 + 16};
+  // (A single's root, rounded to a double and then to a single, is as if it were rounded once.)
+  return {HostSquareRoot(x),
+          1 + FindSquareRoot(std::bit_cast<u64>(static_cast<double>(x))).cycles};
+}
+
+// A body of the game: the words of its object that the functions use.
+struct Body
+{
+  static constexpr u32 SIZE = 248;
+  PowerPC::BigEndian<u32>* memory;
+  std::array<float, SIZE / 4> values;
+
+  float& At(u32 offset) { return values[offset / 4]; }
+  Vector Get(u32 offset) const
+  {
+    return {values[offset / 4], values[offset / 4 + 1], values[offset / 4 + 2]};
+  }
+
+  // Keeps the lowest of the values at one place and the highest at another, as the game does it.
+  u32 Keep(u32 lowest, u32 highest, float value)
+  {
+    if (value < At(lowest))
+    {
+      At(lowest) = value;
+      return 2;
+    }
+    if (value > At(highest))
+    {
+      At(highest) = value;
+      return 4;
+    }
+    return 3;
+  }
+
+  // What limits the speed: its cycles.
+  u32 Limit(const Vector& v)
+  {
+    u32 cycles = 0;
+    for (u32 i = 0; i < 3; ++i)
+    {
+      const u32 lowest = 64 + 4 * i;
+      const u32 highest = 76 + 4 * i;
+      cycles += 4;
+      if (v[i] < At(lowest))
+      {
+        At(lowest) = v[i];
+        cycles += 2;
+      }
+      else
+      {
+        const bool is_above = v[i] > At(highest);
+        if (is_above)
+          At(highest) = v[i];
+        // (The last one returns here.)
+        cycles += i < 2 ? (is_above ? 4 : 3) : (is_above ? 5 : 3);
+      }
+    }
+    return cycles;
+  }
+};
+
+float Dot(const Vector& a, const Vector& b)
+{
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+// How an impulse in direction d at the point u from the middle of a body works: the three rows of a
+// matrix. Returns false if the numbers are too unusual for that.
+bool FindResponse(const Vector& u, const Vector& d, float zero, float one,
+                  std::array<Vector, 3>* rows, u32* cycles)
+{
+  namespace C = ImpulseCycles;
+  const float squared = d[2] * d[2] + (d[0] * d[0] + d[1] * d[1]);
+  if (!(squared == 0 || IsUsual(squared)))
+    return false;
+  const Root length = GameSquareRoot(squared);
+  *cycles += C::RESPONSE_HEAD + length.cycles + C::RESPONSE_END;
+  if (length.value == zero)
+  {
+    *rows = {Vector{one, zero, zero}, Vector{zero, one, zero}, Vector{zero, zero, one}};
+    *cycles += C::RESPONSE_NONE;
+    return true;
+  }
+  const float scale = one / length.value;
+  const float a = d[0] * scale;
+  const float b = d[1] * scale;
+  const float c = d[2] * scale;
+  // The cross product of u and the normalized direction.
+  const float cx = u[1] * c - u[2] * b;
+  const float cy = u[2] * a - u[0] * c;
+  const float cz = u[0] * b - u[1] * a;
+  const float s0 = u[0] + d[0];
+  const float s1 = u[1] + d[1];
+  const float s2 = u[2] + d[2];
+  const float s_squared = s2 * s2 + (s0 * s0 + s1 * s1);
+  if (!IsUsual(s_squared))
+    return false;
+  const Root s_length = GameSquareRoot(s_squared);
+  *cycles += C::RESPONSE + s_length.cycles;
+  const float inverse = one / s_length.value;
+  const float h = inverse * (s2 * u[2] + (s0 * u[0] + s1 * u[1]));
+  const float g = inverse * (s2 * c + (s0 * a + s1 * b));
+  const float xx = cx * cx + h * (u[0] * u[0] + a * a);
+  const float yy = cy * cy + h * (u[1] * u[1] + b * b);
+  const float zz = cz * cz + h * (u[2] * u[2] + c * c);
+  const float xy = cx * cy + h * (u[0] * u[1] + a * b);
+  const float yz = cy * cz + h * (u[1] * u[2] + b * c);
+  const float xz = cx * cz + h * (u[0] * u[2] + a * c);
+  const float gx = cx * g;
+  const float gy = cy * g;
+  const float gz = cz * g;
+  *rows = {Vector{xx, xy + gz, xz - gy}, Vector{xy - gz, yy, yz + gx},
+           Vector{xz + gy, yz - gx, zz}};
+  return true;
+}
+
+// The impulse turns the body: how far each of its axes (at 92) goes along the others, of which the
+// lowest and highest get kept.
+bool Turn(Body* body, const Vector& u, const Vector& d, float zero, float one, u32* cycles)
+{
+  std::array<Vector, 3> rows;
+  if (!FindResponse(u, d, zero, one, &rows, cycles))
+    return false;
+  *cycles += ImpulseCycles::APPLY;
+  for (u32 i = 0; i < 3; ++i)
+  {
+    const Vector axis = body->Get(92 + 12 * i);
+    Vector change;
+    for (u32 k = 0; k < 3; ++k)
+      change[k] = (rows[2][k] * axis[2] + (rows[0][k] * axis[0] + rows[1][k] * axis[1])) - axis[k];
+    const float along =
+        change[2] * axis[2] + (change[1] * axis[1] + (change[0] * axis[0] + one));
+    const float inverse = one / along;
+    for (u32 n = 0; n < 2; ++n)
+    {
+      // The next axis, and the one after it.
+      const Vector other = body->Get(92 + 12 * ((i + 1 + n) % 3));
+      *cycles += body->Keep(164 + 24 * i + 4 * n, 176 + 24 * i + 4 * n,
+                            inverse * Dot(change, other));
+    }
+  }
+  return true;
+}
+}  // namespace
+
+// What an impulse of a collision does to a body: it changes the speed of its middle, as far as the
+// impulse goes towards the middle and by friction, and how it turns. r3 is the body, r4 the point
+// where the impulse is, r5 the impulse, r6 and r7 say which of the two it changes, and f1 is the
+// friction (the body's own if it's negative).
+// Returns 0, without having changed anything, if something isn't usual.
+u32 JitArm11::RunImpulse(JitArm11* jit, u32 function)
+{
+  namespace C = ImpulseCycles;
+  PowerPC::PowerPCState& state = jit->m_ppc_state;
+  // The most that this takes from the stack, with what it calls.
+  constexpr u32 STACK_SIZE = 640;
+
+  // The functions load their pairs of numbers as floats.
+  if ((state.spr[SPR_GQR0] & 0x00070007) != 0)
+    return 0;
+
+  const auto host_range = [jit](u32 address, u32 size) -> PowerPC::BigEndian<u32>* {
+    if ((address & 3) != 0)
+      return nullptr;
+    const u32 host = jit->HostAddress(address);
+    if (host == 0 || jit->HostAddress(address + size - 4) != host + size - 4)
+      return nullptr;
+    return reinterpret_cast<PowerPC::BigEndian<u32>*>(uintptr_t{host});
+  };
+  const u32 body_address = state.gpr[3];
+  const u32 point_address = state.gpr[4];
+  const u32 impulse_address = state.gpr[5];
+  const u32 sp = state.gpr[1];
+  auto* const body_memory = host_range(body_address, Body::SIZE);
+  auto* const point_memory = host_range(point_address, 12);
+  auto* const impulse_memory = host_range(impulse_address, 12);
+  if (!body_memory || !point_memory || !impulse_memory)
+    return 0;
+  // Nothing that's read may be on the stack that the functions would use, and the vectors may not
+  // be part of what changes.
+  const auto overlaps = [](u32 a, u32 a_size, u32 b, u32 b_size) {
+    return a < b + b_size && b < a + a_size;
+  };
+  const u32 stack = sp - STACK_SIZE;
+  if (overlaps(body_address, Body::SIZE, stack, STACK_SIZE + 8))
+    return 0;
+  for (const u32 vector : {point_address, impulse_address})
+  {
+    if (overlaps(vector, 12, stack, STACK_SIZE + 8) ||
+        overlaps(vector, 12, body_address + 64, 24) ||
+        overlaps(vector, 12, body_address + 164, 68))
+    {
+      return 0;
+    }
+  }
+
+  // What the instruction at an address in the function loads from small data.
+  bool ok = true;
+  const auto read_constant = [&](u32 index) -> float {
+    const u32 code = jit->HostAddress(function + index * sizeof(u32));
+    if (code == 0)
+    {
+      ok = false;
+      return 0;
+    }
+    const u32 offset = static_cast<u32>(
+        s32{static_cast<s16>(*reinterpret_cast<const PowerPC::BigEndian<u32>*>(uintptr_t{code}))});
+    auto* const value = host_range(state.gpr[2] + offset, 4);
+    if (!value)
+    {
+      ok = false;
+      return 0;
+    }
+    return std::bit_cast<float>(static_cast<u32>(*value));
+  };
+  const float one = read_constant(IMPULSE_ONE_INDEX);
+  const float zero = read_constant(IMPULSE_ZERO_INDEX);
+  const float scale = read_constant(IMPULSE_SCALE_INDEX);
+  const float too_short = read_constant(IMPULSE_SHORT_INDEX);
+  const float no_slide = read_constant(IMPULSE_SLIDE_INDEX);
+  const double given = std::bit_cast<double>(state.ps[1].PS0AsU64());
+  const float given_single = static_cast<float>(given);
+  if (!ok || std::bit_cast<u64>(static_cast<double>(given_single)) != std::bit_cast<u64>(given))
+    return 0;
+
+  Body body{body_memory, {}};
+  for (u32 i = 0; i < Body::SIZE / 4; ++i)
+    body.values[i] = std::bit_cast<float>(static_cast<u32>(body_memory[i]));
+  Vector point, impulse;
+  for (u32 i = 0; i < 3; ++i)
+  {
+    point[i] = std::bit_cast<float>(static_cast<u32>(point_memory[i]));
+    impulse[i] = std::bit_cast<float>(static_cast<u32>(impulse_memory[i]));
+  }
+
+  const float inverse_mass = one / body.At(244);
+  const float friction = given_single >= zero ? given_single : body.At(240);
+  const float squared = impulse[2] * impulse[2] + (impulse[0] * impulse[0] + impulse[1] * impulse[1]);
+  if (!(squared == 0 || IsUsual(squared)))
+    return 0;
+  const Root length = GameSquareRoot(squared);
+  u32 cycles = C::ENTRY + length.cycles + C::TOO_SHORT + C::END;
+
+  if (!(length.value <= too_short))
+  {
+    const float inverse_length = one / length.value;
+    Vector arm, direction;
+    for (u32 i = 0; i < 3; ++i)
+    {
+      arm[i] = point[i] - body.At(4 + 4 * i);
+      direction[i] = impulse[i] * inverse_length;
+    }
+    const float arm_squared = arm[2] * arm[2] + (arm[0] * arm[0] + arm[1] * arm[1]);
+    const float along = arm[2] * direction[2] + (arm[0] * direction[0] + arm[1] * direction[1]);
+    const float across_squared = -(along * along - arm_squared);
+    cycles += C::SPLIT;
+    float across = zero;
+    if (across_squared < no_slide)
+    {
+      cycles += C::NO_SLIDE;
+    }
+    else
+    {
+      if (!(across_squared == 0 || IsUsual(across_squared)))
+        return 0;
+      const Root root = GameSquareRoot(across_squared);
+      across = root.value;
+      cycles += C::SLIDE + root.cycles;
+    }
+    cycles += C::COMPARE;
+
+    if (zero == across)
+    {
+      cycles += C::ALONG;
+      if (state.gpr[6] != 0)
+        cycles += C::ALONG_LIMIT + body.Limit(impulse);
+    }
+    else
+    {
+      float factor = -(across * inverse_mass - one);
+      cycles += C::FACTOR;
+      if (factor > zero)
+      {
+        cycles += C::FACTOR_POSITIVE;
+        if (factor > one)
+        {
+          factor = one;
+          cycles += C::FACTOR_ABOVE_ONE;
+        }
+        cycles += C::SCALE;
+        if (state.gpr[6] != 0)
+        {
+          cycles += C::SCALE_LIMIT +
+                    body.Limit({impulse[0] * factor, impulse[1] * factor, impulse[2] * factor});
+        }
+      }
+      cycles += C::TURNS;
+      if (state.gpr[7] != 0)
+      {
+        if (!(arm_squared == 0 || IsUsual(arm_squared)))
+          return 0;
+        const Root arm_length = GameSquareRoot(arm_squared);
+        cycles += C::TURN + arm_length.cycles;
+        const float inverse_arm = one / arm_length.value;
+        const float amount = inverse_mass * friction;
+        Vector u;
+        for (u32 i = 0; i < 3; ++i)
+          u[i] = arm[i] * inverse_arm;
+        const float sliding = u[2] * impulse[2] + (u[0] * impulse[0] + u[1] * impulse[1]);
+        Vector d;
+        for (u32 i = 0; i < 3; ++i)
+          d[i] = ((impulse[i] - u[i] * sliding) * amount) * scale;
+        if (!Turn(&body, u, d, zero, one, &cycles))
+          return 0;
+      }
+    }
+  }
+
+  // The words that the functions can write.
+  const auto for_written = [](const auto& f) {
+    for (u32 i = 64 / 4; i < 88 / 4; ++i)
+      f(i);
+    for (u32 i = 164 / 4; i < 232 / 4; ++i)
+      f(i);
+  };
+  bool has_nan = false;
+  for_written([&](u32 i) { has_nan |= body.values[i] != body.values[i]; });
+  // (The game and C++ may make different NaNs.)
+  if (has_nan)
+    return 0;
+  for_written([&](u32 i) { body_memory[i] = std::bit_cast<u32>(body.values[i]); });
+  // (Events may be late then, see above.)
+  state.downcount -= cycles;
+  ++jit->m_num_native_impulses;
   return 1;
 }
